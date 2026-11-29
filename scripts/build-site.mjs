@@ -28,6 +28,9 @@ if (!shell.includes('__AERO_JOB_KEY__')) throw new Error('site/shell.html has no
 const keys = await jobKeys()
 // A function, so `$` sequences in the page are not read as replacement patterns.
 fs.writeFileSync('public/index.html', shell.replace('__AERO_JOB_KEY__', () => keys?.pub ?? '').replace('<!-- DASHBOARD -->', () => page))
+fs.copyFileSync('site/favicon.svg', 'public/favicon.svg')
+fs.copyFileSync('site/apple-touch-icon.png', 'public/apple-touch-icon.png')
+fs.copyFileSync('site/manifest.webmanifest', 'public/manifest.webmanifest')
 fs.copyFileSync('node_modules/d3/dist/d3.min.js', 'public/vendor/d3.min.js')
 fs.writeFileSync('public/robots.txt', 'User-agent: *\nDisallow: /\n')
 

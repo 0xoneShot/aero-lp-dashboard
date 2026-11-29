@@ -5,7 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f3f4f6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1215" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-title" content="Aero LP">
 <meta name="aero-job-key" content="__AERO_JOB_KEY__">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
 <title>Aero LP 收益看板</title>
 <style>
   /* Tokens the dashboard page is written against (same names as the Claude Dashboard type). */
@@ -87,7 +93,8 @@
   #dash-root { max-width: 1200px; margin-inline: auto; }
   .site-foot { max-width: 1200px; margin: 24px auto 0; font-size: 12px; color: var(--color-fg-muted); }
   .gate { max-width: 560px; margin: 12vh auto 0; display: flex; flex-direction: column; gap: 12px; }
-  .gate-title { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: 28px; margin: 0; }
+  .gate-title { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: 28px; margin: 0; display: inline-flex; align-items: center; gap: 10px; }
+  .gate-logo { width: 28px; height: 28px; flex: none; display: block; }
   .gate-note, .gate-fine { margin: 0; color: var(--color-fg-muted); line-height: 1.6; }
   .gate-fine { font-size: 12px; }
   .gate-form { display: flex; flex-direction: column; gap: 8px; background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: 16px; }
@@ -271,7 +278,7 @@
 </head>
 <body>
 <main id="gate" class="gate" hidden>
-  <h1 class="gate-title">Aero LP 收益看板</h1>
+  <h1 class="gate-title"><img class="gate-logo" src="favicon.svg" alt="" width="28" height="28">Aero LP 收益看板</h1>
   <p class="gate-note">输入钱包地址，查看它在 Aero 做流动性质押的每日收益和整体盈亏。输入多个地址（用空格、逗号或换行隔开）查看合计。</p>
   <form id="gate-form" class="gate-form" novalidate>
     <label for="gate-input">钱包地址</label>

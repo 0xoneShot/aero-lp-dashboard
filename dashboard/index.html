@@ -6,7 +6,8 @@
   .lp h1, .lp h2, .lp h3, .lp p { margin: 0; }
   .lp-head { display: flex; flex-direction: column; gap: 4px; }
   .lp-titlerow { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .lp-title { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: 22px; line-height: 1.2; }
+  .lp-title { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: 22px; line-height: 1.2; display: inline-flex; align-items: center; gap: 8px; }
+  .lp-logo { width: 22px; height: 22px; flex: none; display: block; }
   .lp-asof { font-size: 12px; color: var(--color-fg-muted); }
   .lp-live-warn { color: var(--color-warn); }
   .lp-refresh { font: inherit; font-size: 12px; line-height: 1.5; color: var(--color-fg); background: transparent; border: 1px solid var(--color-border-line); border-radius: 999px; padding: 3px 12px; cursor: pointer; white-space: nowrap; }
@@ -147,7 +148,7 @@
 <div class="lp">
   <header class="lp-head">
     <div class="lp-titlerow">
-      <h1 class="lp-title">Aero LP 收益看板</h1>
+      <h1 class="lp-title"><img class="lp-logo" src="favicon.svg" alt="" width="22" height="22">Aero LP 收益看板</h1>
       <button type="button" class="lp-refresh" id="lp-refresh">刷新</button>
     </div>
     <p class="lp-asof"><span id="lp-asof">—</span><span id="lp-live"></span></p>
