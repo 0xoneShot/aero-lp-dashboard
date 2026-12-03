@@ -363,4 +363,9 @@ test('lineRun sets the 平常 poolStats gives the table against the line, from i
   // have been over it a day longer).
   assert.deepEqual(lineRun(s.allDays, 'staked', () => 1.5, nowTs), { side: 'above', since: T0 + 14 * 86400, atLeast: false })
   assert.deepEqual(lineRun(s.allDays.slice(-7), 'staked', () => 1.5, nowTs), { side: 'above', since: T0 + 13 * 86400, atLeast: false })
+  // Shifted threshold (+0.8, as src/run.mjs spread_run): against loss line 2.0 (threshold 2.8), 300% clears
+  // it at the same midnight, while against loss line 2.3 (threshold 3.1) it stays below.
+  assert.deepEqual(lineRun(s.allDays, 'staked', () => 2.0 + 0.8, nowTs), { side: 'above', since: T0 + 14 * 86400, atLeast: false })
+  assert.equal(lineRun(s.allDays, 'staked', () => 2.3 + 0.8, nowTs).side, 'below')
 })
+

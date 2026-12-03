@@ -17,7 +17,7 @@ import { samplePools, readPoolCache, blockFinder, poolStats, stayShare, ethVol, 
 import { sampleStockPools, readStockCache, stockRows } from '../lib/stocks.mjs'
 import { switchTo } from '../lib/switch.mjs'
 import { overrideLookup, unmatchedOverrides } from '../lib/overrides.mjs'
-import { costSourcesFor } from '../lib/alerts.mjs'
+import { costSourcesFor, REENTER } from '../lib/alerts.mjs'
 import { npmAbi, clPoolAbi, factoryAbi, erc20Abi, gaugeAbi, TOPIC } from '../lib/abi.mjs'
 import { tryRead } from '../lib/errors.mjs'
 import { PUBLIC_LOG } from '../lib/public.mjs'
@@ -1013,8 +1013,11 @@ function poolCompare(keys, myUsd) {
     return volAt.get(t)
   }
   const lineAt = (t) => rangeLoss(volOf(t), COMPARE_RATIO)
-  // Since when (ms, for the page) and on which side, as the page sets that pool's 平常 against the line.
+  const spreadLineAt = (t) => { const l = lineAt(t); return l == null ? null : l + REENTER.spread }
+  // Since when (ms, for the page and alerts) and on which side: against the loss line itself (`run`), and
+  // against the loss line plus REENTER.spread (`spread_run`, for re-entering from ETH after 3 full days).
   const run = (days, mode) => { const x = lineRun(days, mode, lineAt, asOf); return x && { side: x.side, since: x.since * 1000, at_least: x.atLeast } }
+  const spreadRun = (days, mode) => { const x = lineRun(days, mode, spreadLineAt, asOf); return x && { side: x.side, since: x.since * 1000, at_least: x.atLeast } }
   const pools = Object.entries(poolCache.pools).map(([k, e]) => {
     const mine = inPool.get(k)
     const opts = { myUsd: Math.max(0, myUsd), inStakedUsd: mine?.staked ?? 0, inPoolUsd: mine?.all ?? 0, nowTs: asOf }
@@ -1029,12 +1032,13 @@ function poolCompare(keys, myUsd) {
     const staked = (x) => ({ ...Object.fromEntries(Object.entries(x.staked).map(([f, v]) => [f, stopped ? null : rate(v)])), recent: stopped ? null : rate(x.recent.staked) })
     const fee = (x) => ({ ...Object.fromEntries(Object.entries(x.fee).map(([f, v]) => [f, rate(v)])), recent: rate(x.recent.fee) })
     return {
-      chain: e.chain, chain_label: ch?.label ?? e.chain, label: `CL${e.tickSpacing}`, pool_address: e.address, here: mine ? (mine.staked > 0 ? 'staked' : 'unstaked') : null,
+      chain: e.chain, chain_label: ch?.label ?? e.chain, label: `CL${e.tickSpacing}`, pool_address: e.address, invert: !e.wethFirst, here: mine ? (mine.staked > 0 ? 'staked' : 'unstaked') : null,
       tvl_usd: r2(units(e.tvl.weth, 18) * pNow.eth + units(e.tvl.usdc, 6)), staked_share: rate(st.last?.stakedShare), missing_hours: e.missing ?? null,
       days: st.days, last_sample: st.last ? cstTime(st.last.ts) : null, age_h: ageH, stale: ageH == null || ageH > 3, stopped, in_range_72h: rate(stayShare(e, ratio, { nowTs: asOf })),
       staked: staked(st), fee: fee(st),
       fixed: { staked: staked(fx), fee: fee(fx), in_range_72h: rate(stayShare(e, COMPARE_RATIO, { nowTs: asOf })),
-        run: { staked: stopped ? null : run(fx.allDays, 'staked'), fee: run(fx.allDays, 'fee') } },
+        run: { staked: stopped ? null : run(fx.allDays, 'staked'), fee: run(fx.allDays, 'fee') },
+        spread_run: { staked: stopped ? null : spreadRun(fx.allDays, 'staked'), fee: spreadRun(fx.allDays, 'fee') } },
       daily: st.daily.map((d) => ({ day: d.day, staked: rate(d.staked), fee: rate(d.fee) })),
       // A week with under a day of data (the week under way at its start, or before a pool's gauge paid) says nothing yet.
       weeks: st.weeks.filter((w) => w.hours >= 24).map((w) => ({ start: w.start, hours: w.hours, staked: rate(w.staked), fee: rate(w.fee), emitted_day: Math.round(w.emitted_day) })),

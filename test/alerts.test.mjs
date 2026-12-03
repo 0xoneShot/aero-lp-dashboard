@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { evaluate, withLivePrices, costLinks, costSource, costSources, costSourcesFor, putBackRates, ranges, STALE_MS, OUT_MS } from '../lib/alerts.mjs'
+import { evaluate, withLivePrices, costLinks, costSource, costSources, costSourcesFor, putBackRates, putBackVerdict, breakEvenMonths, ranges, STALE_MS, OUT_MS, REENTER } from '../lib/alerts.mjs'
 import { recentre, splitShare } from '../lib/curve.mjs'
 
 // One wallet with two positions of the same range, as the summary publishes them.
@@ -368,12 +368,13 @@ test('a price back just inside the bound (within BACK) ends the clock, and no da
 })
 
 test('the day-out message quotes the loss line next to the rate when the table has both', () => {
-  const pc = { fixed_label: '±3.5%', cost_line: { days: 7, vol: 0.55, rate: 2.15 }, pools: [{ chain: 'base', pool_address: '0xabc', fixed: { staked: { median: 4.04 } } }] }
+  const pc = { fixed_label: '±3.5%', cost_line: { days: 7, vol: 0.55, rate: 2.15 },
+    pools: [{ chain: 'base', pool_address: '0xabc', fixed: { staked: { median: 4.04, recent: 3.9 }, spread_run: { staked: { side: 'above', since: -100 * 3600e3, at_least: false } } } }] }
   const withPool = (pool) => { const x = row(pool, { pool_compare: pc }); x.curve.positions = x.curve.positions.map((p) => ({ ...p, pool_address: '0xabc' })); return x }
   let prev = null, last
   for (const [pool, h] of [[2200, 0], [1900, 1], [1900, 25]]) { const e = evaluate([withPool(pool), total], prev, { now: h * 3600e3 }); prev = e.state; last = e.messages }
   assert.equal(last[0].kind, 'out24')
-  assert.ok(last[0].message.includes('看板表格里你那一行：平常 404%，高过损耗线 215%。'), last[0].message)
+  assert.ok(last[0].message.includes('看板表格里你那一行：平常 404%，已连续 5 天高过损耗线 215% 至少 80 个百分点'), last[0].message)
 })
 
 // A day out of a WETH/USDC range published from its ticks (src/run.mjs): where a range as wide lies around the
@@ -382,16 +383,17 @@ test('the day-out message quotes the loss line next to the rate when the table h
 const tickUsd = (t, invert) => (invert ? 1e12 / 1.0001 ** t : 1e12 * 1.0001 ** t)
 const cents = (v) => Math.round(v * 100) / 100
 const ticked = ({ lower = -199200, upper = -198800, invert = false, chain = 'base', address = '0x00000000000000000000000000000000000000b1', label = 'CL100',
-  table = address, eth = 2.5, positions = 1, usual = 1.8, fee = 0.3, line = 1.1, here, stopped, pos = {} } = {}) => (P) => {
+  table = address, eth = 2.5, positions = 1, usual = 2.0, recent = usual, fee = 0.3, feeRecent = fee, line = 1.1, vol = 0.6,
+  spreadRun = { side: 'above', since: -100 * 3600e3, at_least: false }, here, stopped, cost = null, pos = {} } = {}) => (P) => {
   const low = tickUsd(invert ? upper : lower, invert), high = tickUsd(invert ? lower : upper, invert)
   const sa = Math.sqrt(low * 1e-12), sb = Math.sqrt(high * 1e-12), L = (eth * 1e18) / (1 / sa - 1 / sb) / positions
   const in_range = P >= low && P < high
   const p = { wallet: 'A', low: cents(low), high: cents(high), pool: P, in_range, pool_address: address, tick_lower: lower, tick_upper: upper, L, sa, sb, chain, invert, ...pos }
-  return { scope: 'a', scope_label: 'A', eth_usd: P, range_state: in_range ? 'in' : P < low ? 'below' : 'above', now_cost_eth_price: null,
+  return { scope: 'a', scope_label: 'A', eth_usd: P, range_state: in_range ? 'in' : P < low ? 'below' : 'above', now_cost_eth_price: cost,
     curve: { eth: 0, usd: 0, positions: Array.from({ length: positions }, () => ({ ...p })) },
-    pool_compare: { fixed_label: '±3.5%', cost_line: line == null ? null : { days: 7, vol: 0.6, rate: line },
-      pools: [{ chain, pool_address: table, ...(label ? { label } : {}), ...(here ? { here } : {}), ...(stopped != null ? { stopped } : {}),
-        fixed: { staked: { median: usual }, fee: { median: fee } } }] } }
+    pool_compare: { fixed_label: '±3.5%', cost_line: line == null ? null : { days: 7, vol, rate: line },
+      pools: [{ chain, chain_label: chain === 'eth' ? '以太坊' : 'Base', pool_address: table, invert, ...(label ? { label } : {}), ...(here ? { here } : {}), ...(stopped != null ? { stopped } : {}),
+        fixed: { staked: { median: usual, recent }, fee: { median: fee, recent: feeRecent }, spread_run: { staked: spreadRun, fee: spreadRun } } }] } }
 }
 // The day-out message once the range has been out at P for a day, after being in at `inside`.
 const dayOut = (rowAt, inside, P) => {
@@ -403,10 +405,10 @@ const dayOut = (rowAt, inside, P) => {
 }
 const num = (s) => Number(s.replace(/[$,]/g, ''))
 const PUT_UP = /要按现价重挂、宽度不变的话：(\$[\d,.]+) – (\$[\d,.]+)；撤出后约 (\$[\d,.]+) USDC，先把约 (\$[\d,.]+) USDC 换成 ETH。/
-const PUT_DOWN = /要按现价重挂、宽度不变的话：(\$[\d,.]+) – (\$[\d,.]+)；撤出后约 ([\d,.]+) ETH，先把约 ([\d,.]+) ETH 换成 USDC。/
+const PUT_DOWN = /要按现价重挂、宽度不变的话：(\$[\d,.]+) – (\$[\d,.]+)；撤出后约 ([\d,.]+) ETH：40% 分仓（留 60% ETH 守成本价）先换约 ([\d,.]+) ETH 成 USDC，全仓先换约 ([\d,.]+) ETH 成 USDC。/
 
 test('a day above a range on its pool\'s grid: the same width around the price, all the USDC out, its ETH share swapped', () => {
-  const rowAt = ticked(), P = 2447.5
+  const rowAt = ticked({ usual: 1.8 }), P = 2447.5
   const m = dayOut(rowAt, 2280, P)
   assert.ok(m.message.includes('看板表格里你那一行：平常 180%，高过损耗线 110%。'), m.message)
   const [, a, b, out, swap] = PUT_UP.exec(m.message) ?? assert.fail(m.message)
@@ -420,15 +422,17 @@ test('a day above a range on its pool\'s grid: the same width around the price, 
   assert.ok(m.message.indexOf('平常') < m.message.indexOf('重挂'), m.message)
 })
 
-test('a day below a range: all the ETH out, its dollar share swapped into USDC', () => {
+test('a day below a range with +80pp spread held 3 days: all the ETH out, both 40% split and full swap given', () => {
   const rowAt = ticked(), P = 2128.4
   const m = dayOut(rowAt, 2280, P)
   assert.ok(m.message.includes('低于下沿') && m.message.includes('全是 ETH'), m.message)
-  const [, a, b, out, swap] = PUT_DOWN.exec(m.message) ?? assert.fail(m.message)
+  const [, a, b, out, swapPart, swapAll] = PUT_DOWN.exec(m.message) ?? assert.fail(m.message)
   const nb = recentre({ tick_lower: -199200, tick_upper: -198800 }, P, 100)
   assert.ok(Math.abs(num(a) - nb.low) <= 0.5 && Math.abs(num(b) - nb.high) <= 0.5 && num(a) < P && P < num(b), m.message)
   assert.equal(num(out), 2.5)
-  assert.ok(Math.abs(num(swap) - 2.5 * (1 - splitShare(nb.low, nb.high, P))) <= 0.005, m.message)
+  const wantAll = 2.5 * (1 - splitShare(nb.low, nb.high, P))
+  assert.ok(Math.abs(num(swapAll) - wantAll) <= 0.005, m.message)
+  assert.ok(Math.abs(num(swapPart) - wantAll * REENTER.split) <= 0.005, m.message)
 })
 
 test('positions of one range are put back together: their liquidity adds up', () => {
@@ -479,9 +483,12 @@ test('平常 below the loss line: said so, and no range to put back', () => {
 
 test('平常 and the loss line get a decimal when they would read the same', () => {
   const said = (usual, line) => dayOut(ticked({ usual, line }), 2280, 2128.4).message
-  assert.ok(said(0.952, 0.948).includes('平常 95.2%，高过损耗线 94.8%。'), said(0.952, 0.948))
+  assert.ok(said(0.952, 0.948).includes('平常 95.2%，高过损耗线 94.8%（利差 不到 1 个百分点），利差偏薄。'), said(0.952, 0.948))
   assert.ok(said(0.948, 0.952).includes('平常 94.8%，已经低于损耗线 95.2%，放回去不划算。'), said(0.948, 0.952))
-  assert.ok(said(1.234, 0.871).includes('平常 123%，高过损耗线 87%。'), said(1.234, 0.871))
+  assert.ok(said(1.234, 0.871).includes('平常 123%，高过损耗线 87%（利差 36 个百分点），利差偏薄。'), said(1.234, 0.871))
+  // Above range: plain sentence as ever.
+  const up = dayOut(ticked({ usual: 0.952, line: 0.948 }), 2280, 2447.5).message
+  assert.ok(up.includes('平常 95.2%，高过损耗线 94.8%。'), up)
 })
 
 test('without 平常 or the loss line no rate is said, and no range is put back', () => {
@@ -1089,4 +1096,180 @@ test('from the last good data, an added wallet\'s ETH follows the live pools: a 
   assert.equal(fell.state['x1:cost'], 'below@g1')
   const up = evaluate(live(1960, -200600), fell.state, { lastGood: true })
   assert.deepEqual(up.messages.map((m) => [m.key, m.kind]), [['x1:cost', 'cost']])
+})
+
+test('breakEvenMonths: exact wait horizon against holding 100% ETH back to cost price', () => {
+  // Already at or above cost price, or missing input: null.
+  assert.equal(breakEvenMonths(2.6, 1.8, 0.5, 2300, 2300), null)
+  assert.equal(breakEvenMonths(2.6, 1.8, 0.5, 2400, 2300), null)
+  assert.equal(breakEvenMonths(2.6, 1.8, 0.5, 1500, null), null)
+  // Below or equal to loss line with low vol: net edge <= 0.5%, never catches up.
+  assert.equal(breakEvenMonths(1.8, 1.8, 0.4, 1500, 2300), Infinity)
+  assert.equal(breakEvenMonths(1.5, 2.0, 0.5, 1500, 2300), Infinity)
+  // Calm +80pp spread (260% vs 180%, vol 50%) from $1,500 to $2,291: ~4.5 months.
+  const m = breakEvenMonths(2.6, 1.8, 0.5, 1500, 2291)
+  assert.ok(Math.abs(m - 4.53) < 0.1, String(m))
+  // Thinner +40pp spread (300% vs 260%, vol 60%): ~8.6 months.
+  const thin = breakEvenMonths(3.0, 2.6, 0.6, 1500, 2291)
+  assert.ok(Math.abs(thin - 8.61) < 0.1, String(thin))
+})
+
+test('putBackVerdict: above uses plain >= line; below enforces +80pp spread, recent >= line and 3-day run', () => {
+  const now = Date.UTC(2026, 11, 10, 12)
+  const line = { rate: 1.8, vol: 0.5 }
+  const p = (u, rec, sinceH, extra = {}) => ({
+    fixed: { staked: { median: u, recent: rec }, spread_run: { staked: sinceH == null ? null : { side: 'above', since: now - sinceH * 3600e3, at_least: false } } }, ...extra,
+  })
+  // Above: +10pp without recent or spread_run still moves.
+  assert.equal(putBackVerdict(p(1.9, null, null), line, { side: 'above', now }).kind, 'move')
+  assert.equal(putBackVerdict(p(1.7, 1.7, 100), line, { side: 'above', now }).kind, 'under')
+  // Below: under, thin (spread < 80pp), thin (recent < line), thin (recent missing), wait3d (< 72h), move (>= 72h).
+  assert.equal(putBackVerdict(p(1.7, 2.0, 100), line, { side: 'below', now }).kind, 'under')
+  assert.equal(putBackVerdict(p(2.5, 2.5, 100), line, { side: 'below', now }).kind, 'thin')
+  const recLow = putBackVerdict(p(2.8, 1.7, 100), line, { side: 'below', now })
+  assert.equal(recLow.kind, 'thin')
+  assert.equal(recLow.recentBad, 'under')
+  assert.equal(putBackVerdict(p(2.8, null, 100), line, { side: 'below', now }).recentBad, 'missing')
+  const wait = putBackVerdict(p(2.6, 2.6, 48), line, { side: 'below', now })
+  assert.equal(wait.kind, 'wait3d')
+  assert.equal(wait.heldHours, 48)
+  const ok = putBackVerdict(p(2.6, 2.6, 72), line, { side: 'below', now })
+  assert.equal(ok.kind, 'move')
+  assert.equal(ok.heldHours, 72)
+  assert.equal(putBackVerdict({ stopped: true, fixed: { staked: { median: null } } }, line, { side: 'below', now }).kind, 'stopped')
+})
+
+test('below out24: thin spread quotes break-even months against cost price and holds ETH; wait3d waits for 3 days', () => {
+  // Thin +40pp spread (300% vs 260%, vol 60%) with ETH $2,128 and cost price $3,200 -> quotes break-even months and no re-centre.
+  const thin = dayOut(ticked({ usual: 3.0, line: 2.6, vol: 0.6, cost: 3200 }), 2280, 2128.4)
+  assert.ok(thin.message.includes('利差偏薄') && thin.message.includes('按成本价 $3,200 算，至少还要磨底约') && thin.message.includes('先拿着 ETH'), thin.message)
+  assert.ok(!thin.message.includes('要按现价重挂'), thin.message)
+  // High spread (+100pp) but recent 24h fell below loss line: does not call it 利差偏薄, warns on recent 24h.
+  const recLow = dayOut(ticked({ usual: 2.8, recent: 1.5, line: 1.8, vol: 0.5, cost: 3200 }), 2280, 2128.4)
+  assert.ok(recLow.message.includes('近 24 小时已降到 150%、低于损耗线') && !recLow.message.includes('利差偏薄') && !recLow.message.includes('要按现价重挂'), recLow.message)
+  // +90pp spread and healthy recent, but spread_run only 36h (< 72h): waits for 3 days.
+  const wait3d = dayOut(ticked({ usual: 2.7, recent: 2.7, line: 1.8, spreadRun: { side: 'above', since: (25 - 36) * 3600e3, at_least: false }, cost: 3200 }), 2280, 2128.4)
+  assert.ok(wait3d.message.includes('已持续 36 小时、还未满 3 天') && !wait3d.message.includes('要按现价重挂'), wait3d.message)
+  // Full 3 days: quotes break-even months and gives 40%/100% split.
+  const ready = dayOut(ticked({ usual: 2.7, recent: 2.7, line: 1.8, vol: 0.5, cost: 3200 }), 2280, 2128.4)
+  assert.ok(ready.message.includes('按成本价 $3,200 算，磨底约') && PUT_DOWN.test(ready.message), ready.message)
+})
+
+test('reenter alert: while holding ETH out below a range, fires once when spread >= 80pp holds 3 days, with hysteresis and no duplicate on out24', () => {
+  const H = 3600e3, t0 = Date.UTC(2026, 11, 1)
+  const at = (P, opts = {}) => ticked({ chain: 'eth', invert: true, lower: 198550, upper: 198850, address: '0x00000000000000000000000000000000000000e1', label: 'CL50', eth: 16, cost: 2800, ...opts })(P)
+  let prev = evaluate([at(2350, { usual: 3.6, line: 3.8 }), total], null, { now: t0 }).state
+  const step = (r, h, opts) => { const e = evaluate([r, total], prev, { now: t0 + h * H, ...opts }); prev = e.state; return e.messages }
+
+  // Falls below at h=1, out24 fires at h=25 while 平常 < 损耗线 -> state becomes 'wait'.
+  assert.deepEqual(step(at(2200, { usual: 3.6, line: 3.8 }), 1).map((m) => m.kind), ['below'])
+  assert.equal(prev['a:reenter'], 'na')
+  const m24 = step(at(2200, { usual: 3.6, line: 3.8 }), 25)
+  assert.deepEqual(m24.map((m) => m.kind), ['out24'])
+  assert.equal(prev['a:reenter'], 'wait')
+
+  // Spread improves to +50pp (still < 80pp): stays 'wait', quiet.
+  assert.deepEqual(step(at(2200, { usual: 2.6, line: 2.1, spreadRun: { side: 'below', since: t0, at_least: true } }), 50), [])
+  assert.equal(prev['a:reenter'], 'wait')
+
+  // Crosses +80pp at h=60: at h=100 only 40h held (< 72h): still 'wait'.
+  const crossAt = t0 + 60 * H
+  assert.deepEqual(step(at(2200, { usual: 2.7, recent: 2.6, line: 1.8, vol: 0.5, spreadRun: { side: 'above', since: crossAt, at_least: false } }), 100), [])
+  assert.equal(prev['a:reenter'], 'wait')
+
+  // At h=132 (72h held) but lastGood=true (failed update): held back, state stays 'wait'.
+  assert.deepEqual(step(at(2200, { usual: 2.7, recent: 2.6, line: 1.8, vol: 0.5, spreadRun: { side: 'above', since: crossAt, at_least: false } }), 132, { lastGood: true }), [])
+  assert.equal(prev['a:reenter'], 'wait')
+
+  // At h=133 (fresh update, 73h held): fires reenter ONCE!
+  const fired = step(at(2200, { usual: 2.7, recent: 2.6, line: 1.8, vol: 0.5, spreadRun: { side: 'above', since: crossAt, at_least: false } }), 133)
+  assert.deepEqual(fired.map((m) => [m.key, m.kind]), [['a:reenter', 'reenter']])
+  assert.equal(fired[0].title, 'A（以太坊） 可以分批放回池子了')
+  assert.ok(fired[0].message.includes('已连续 3 天高过损耗线 180% 至少 80 个百分点') && fired[0].message.includes('近 24 小时 260%'), fired[0].message)
+  assert.ok(fired[0].message.includes('按成本价 $2,800 算，磨底约') && PUT_DOWN.test(fired[0].message), fired[0].message)
+  assert.equal(prev['a:reenter'], 'ready')
+
+  // Hysteresis: hovering down to +50pp (still >= 40pp rearmSpread) and back up does NOT re-fire.
+  assert.deepEqual(step(at(2200, { usual: 2.3, recent: 2.2, line: 1.8, spreadRun: { side: 'below', since: t0 + 134 * H, at_least: false } }), 135), [])
+  assert.equal(prev['a:reenter'], 'ready')
+  assert.deepEqual(step(at(2200, { usual: 2.7, recent: 2.6, line: 1.8, spreadRun: { side: 'above', since: crossAt, at_least: false } }), 220), [])
+
+  // Drops below 40pp spread (+30pp): re-arms back to 'wait'; clearing +80pp for 3 days later fires again.
+  assert.deepEqual(step(at(2200, { usual: 2.1, recent: 2.0, line: 1.8, spreadRun: { side: 'below', since: t0 + 225 * H, at_least: false } }), 230), [])
+  assert.equal(prev['a:reenter'], 'wait')
+  const again = step(at(2200, { usual: 2.7, recent: 2.6, line: 1.8, spreadRun: { side: 'above', since: t0 + 235 * H, at_least: false } }), 310)
+  assert.deepEqual(again.map((m) => m.kind), ['reenter'])
+
+  // Back in range resets reenter state to 'na'.
+  step(at(2350, { usual: 2.7, recent: 2.6, line: 1.8 }), 320)
+  assert.equal(prev['a:reenter'], 'na')
+
+  // If out24 itself already fired with move (spread >= 80pp for 3d), reenter does NOT duplicate it on the same run.
+  let s2 = evaluate([at(2350, { usual: 2.7, recent: 2.6, line: 1.8 }), total], null, { now: t0 }).state
+  s2 = evaluate([at(2200, { usual: 2.7, recent: 2.6, line: 1.8 }), total], s2, { now: t0 + H }).state
+  const both24 = evaluate([at(2200, { usual: 2.7, recent: 2.6, line: 1.8, spreadRun: { side: 'above', since: t0 - 100 * H, at_least: false } }), total], s2, { now: t0 + 25 * H })
+  assert.deepEqual(both24.messages.map((m) => m.kind), ['out24'])
+  assert.equal(both24.state['a:reenter'], 'ready')
+})
+
+test('reenter alert: withdrawn wallet ETH tracks top pool, gives ±3.5% bounds and 40%/100% split, and ignores emptied wallets', () => {
+  const H = 3600e3, t0 = Date.UTC(2026, 11, 1)
+  const wallet = ({ eth = 16, P = 1500, cost = 2300, usual = 2.7, recent = 2.6, line = 1.8, vol = 0.5, heldH = 80, chain = 'eth', label = 'CL50', stale = false, days = 7 } = {}) => ({
+    scope: 'a', scope_label: 'A', eth_usd: P, range_state: 'none', now_cost_eth_price: cost, eth_units_wallet: eth, eth_units_now: eth,
+    curve: { eth, usd: 300, positions: [] },
+    pool_compare: { fixed_label: '±3.5%', cost_line: { days: 7, vol, rate: line }, pools: [{
+      chain, chain_label: chain === 'eth' ? '以太坊' : chain === 'arb' ? 'Arbitrum' : 'Base', label, invert: chain === 'eth',
+      days, missing_hours: 0, stale, stopped: false,
+      fixed: { staked: { median: usual, recent }, fee: { median: 0.8, recent: 0.8 },
+        spread_run: { staked: { side: 'above', since: t0 + 100 * H - heldH * H, at_least: false }, fee: { side: 'below', since: t0, at_least: true } } },
+    }] },
+  })
+  // Starts while below loss line -> recorded as 'wait', quiet.
+  let prev = evaluate([wallet({ usual: 1.5, recent: 1.5, line: 2.0, heldH: 0 }), total], null, { now: t0 }).state
+  assert.equal(prev['a:reenter'], 'wait')
+  // Stale pool holds state without firing.
+  const s = evaluate([wallet({ stale: true }), total], prev, { now: t0 + 100 * H })
+  assert.deepEqual([s.messages, s.state['a:reenter']], [[], 'wait'])
+  // Fresh pool clears +80pp for 80h -> fires wallet-ETH reenter with ±3.5% bounds and 40%/100% swap!
+  const go = evaluate([wallet(), total], prev, { now: t0 + 100 * H })
+  assert.deepEqual(go.messages.map((m) => [m.key, m.kind]), [['a:reenter', 'reenter']])
+  assert.equal(go.messages[0].title, 'A 可以分批放回池子了')
+  assert.ok(go.messages[0].message.includes('钱包里拿着约 16 ETH 不赚利息') && go.messages[0].message.includes('要按现价挂 ±3.5% 区间的话：'), go.messages[0].message)
+  assert.ok(go.messages[0].message.includes('40% 分仓（留 60% ETH 守成本价）先换约') && go.messages[0].message.includes('全仓先换约'), go.messages[0].message)
+  assert.ok(go.messages[0].message.includes('按成本价 $2,300 算，磨底约'), go.messages[0].message)
+  // Untracked chain (Arbitrum): adds the tracking caveat.
+  const arb = evaluate([wallet({ chain: 'arb', label: 'CL100' }), total], prev, { now: t0 + 100 * H })
+  assert.ok(arb.messages[0].message.includes('看板目前只追踪 Base 和以太坊上的仓位'), arb.messages[0].message)
+  // Emptied wallet (< 0.05 ETH): stays 'na' and never fires.
+  const empty = evaluate([wallet({ eth: 0.002 }), total], { 'a:cost': 'na', 'a:reenter': 'wait' }, { now: t0 + 100 * H })
+  assert.deepEqual([empty.messages, empty.state['a:reenter']], [[], 'na'])
+})
+
+test('reenter alert: linked added wallet uses its combined view cost price and omits untrusted own/missing cost', () => {
+  const H = 3600e3, t0 = Date.UTC(2026, 11, 1)
+  const pc = {
+    fixed_label: '±3.5%', cost_line: { days: 7, vol: 0.5, rate: 1.8 },
+    pools: [{
+      chain: 'eth', chain_label: '以太坊', label: 'CL50', invert: true, days: 7, missing_hours: 0, stale: false, stopped: false,
+      fixed: { staked: { median: 2.7, recent: 2.6 }, fee: { median: 0.8, recent: 0.8 },
+        spread_run: { staked: { side: 'above', since: t0 + 10 * H, at_least: false }, fee: { side: 'below', since: t0, at_least: true } } },
+    }],
+  }
+  const base = (extra = {}) => ({
+    scope: 'x1', scope_label: '新', added: true, eth_usd: 1500, range_state: 'none', now_cost_eth_price: 1700,
+    eth_units_wallet: 10, eth_units_now: 10, curve: { eth: 10, usd: 0, positions: [] }, pool_compare: pc, ...extra,
+  })
+  const prev = { 'a:2000-2500': 'in', 'a:cost': 'na', 'x1:cost': 'below@g1', 'x1:reenter': 'wait', update: 'ok' }
+  // With combined view g1 (cost $2,600): quotes $2,600, NOT x1's own $1,700.
+  const linked = evaluate([row(2100), base({ cost_from: { scope: 'g1', with: ['a'] } }), both(1500, { now_cost_eth_price: 2600 }), total], prev, { now: t0 + 100 * H })
+  const msg = linked.messages.find((m) => m.kind === 'reenter')
+  assert.ok(msg && msg.message.includes('按成本价 $2,600 算，磨底约') && !msg.message.includes('$1,700'), msg?.message)
+  // Unlinked (co.own): omits break-even months rather than quoting x1's untrusted own cost price.
+  const own = evaluate([row(2100), base({ cost_from: { scope: null, with: ['a'] } }), total], prev, { now: t0 + 100 * H })
+  const msgOwn = own.messages.find((m) => m.kind === 'reenter')
+  assert.ok(msgOwn && !msgOwn.message.includes('按成本价'), msgOwn?.message)
+  // Missing combined view (co.lost): also omits break-even months.
+  const lost = evaluate([row(2100), base({ cost_from: { scope: 'g1', with: ['a'] } }), total], prev, { now: t0 + 100 * H })
+  const msgLost = lost.messages.find((m) => m.kind === 'reenter')
+  assert.ok(msgLost && !msgLost.message.includes('按成本价'), msgLost?.message)
 })
