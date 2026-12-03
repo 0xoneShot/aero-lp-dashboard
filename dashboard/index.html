@@ -51,14 +51,17 @@
   .lp-act-wait { color: var(--color-fg-muted); }
   .lp-act-due { color: var(--color-warn); }
 
-  /* Two figures a row on phones, down to the narrowest, and on the half-width desktop card; four when the
-     card is full width (721-860 px, where the two cards stack). */
+  /* Two earning figures on top, then three benchmark rows below with full-width notes. */
   .lp-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-  @media (min-width: 721px) and (max-width: 860px) { .lp-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
   .lp-kpi { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .lp-kpi-label { font-size: 12px; color: var(--color-fg-muted); }
   .lp-kpi-value { font-family: var(--font-anthropic-serif); font-size: 22px; line-height: 1.2; white-space: nowrap; }
   .lp-kpi-sub, .lp-kpi-foot { font-size: 12px; color: var(--color-fg-muted); }
+  .lp-bench { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; border-top: 1px solid var(--color-border-line); }
+  .lp-bench-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .lp-bench-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+  .lp-bench-info .lp-kpi-label { font-size: 14px; color: var(--color-fg); }
+  .lp-bench-row .lp-kpi-value { flex: none; }
   .lp-pos { color: var(--color-ok); }
   .lp-neg { color: var(--color-bad); }
   .lp-muted { color: var(--color-fg-muted); }
@@ -88,7 +91,8 @@
   .lp-chev { flex: none; width: 7px; height: 7px; margin: 0 3px 3px auto; border: solid var(--color-fg-muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
   .lp-fold[open] > summary .lp-chev { margin-bottom: -3px; transform: rotate(225deg); }
   .lp-fold-body { display: flex; flex-direction: column; gap: 12px; padding: 0 14px 14px; min-width: 0; }
-  .lp-fold-body > .lp-subhead { margin-top: 8px; }
+  .lp-fold-body > .lp-subhead, .lp-fold-body > .lp-chart-head { margin-top: 8px; }
+  .lp-chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
   /* The fold inside the 赚了多少 card: a red line, no box. */
   .lp-fold-in > summary .lp-sum { min-height: 32px; padding: 0; font-size: 12px; }
   .lp-fold-in .lp-fold-title { flex: 1 1 auto; min-width: 0; }
@@ -169,8 +173,20 @@
       <div class="lp-kpis">
         <div class="lp-kpi"><span class="lp-kpi-label">累计利息</span><span class="lp-kpi-value" id="k-earn">—</span><span class="lp-kpi-sub" id="k-earn-sub">—</span></div>
         <div class="lp-kpi"><span class="lp-kpi-label" id="k-apr-label">近 7 日年化</span><span class="lp-kpi-value" id="k-apr">—</span><span class="lp-kpi-sub" id="k-apr-sub">—</span></div>
-        <div class="lp-kpi"><span class="lp-kpi-label">对比拿着原币不动</span><span class="lp-kpi-value" id="k-hodl">—</span><span class="lp-kpi-sub" id="k-hodl-sub">—</span></div>
-        <div class="lp-kpi"><span class="lp-kpi-label">对比一直持有 USDC</span><span class="lp-kpi-value" id="k-pnl">—</span><span class="lp-kpi-sub" id="k-pnl-pct">—</span></div>
+      </div>
+      <div class="lp-bench">
+        <div class="lp-bench-row">
+          <div class="lp-bench-info"><span class="lp-kpi-label">对比一直持有 USDC</span><span class="lp-kpi-sub" id="k-pnl-pct">—</span></div>
+          <span class="lp-kpi-value" id="k-pnl">—</span>
+        </div>
+        <div class="lp-bench-row">
+          <div class="lp-bench-info"><span class="lp-kpi-label">对比拿着原币不动</span><span class="lp-kpi-sub" id="k-hodl-sub">—</span></div>
+          <span class="lp-kpi-value" id="k-hodl">—</span>
+        </div>
+        <div class="lp-bench-row">
+          <div class="lp-bench-info"><span class="lp-kpi-label">对比一直持有 ETH</span><span class="lp-kpi-sub" id="k-eth-sub">—</span></div>
+          <span class="lp-kpi-value" id="k-eth">—</span>
+        </div>
       </div>
       <p class="lp-kpi-foot" id="k-invested">—</p>
       <div class="lp-warn" id="lp-warn" role="alert" hidden>
@@ -235,10 +251,13 @@
         <div class="lp-legend" id="apr-legend"></div>
         <div class="lp-chart lp-chart-sm" id="apr-chart"></div>
         <p class="lp-note">当天利息 ÷ 池子里的平均资金 × 365；指上去看 AERO 价格、分到多少和手续费占比。</p>
-        <h3 class="lp-subhead">对比一直持有 USDC 的盈亏</h3>
+        <div class="lp-chart-head">
+          <h3 class="lp-subhead" id="pnl-title">对比一直持有 USDC 的盈亏</h3>
+          <div class="lp-switch" role="group" aria-label="对比基准" id="pnl-bench"><button type="button" data-bench="usdc">USDC</button><button type="button" data-bench="hodl">原币</button><button type="button" data-bench="eth">ETH</button></div>
+        </div>
         <div class="lp-legend" id="pnl-legend"></div>
         <div class="lp-chart" id="pnl-chart"></div>
-        <p class="lp-note">每天收盘时现值减去投入，0 以上表示比一直拿着 USDC 赚得多，含 ETH 涨跌。</p>
+        <p class="lp-note" id="pnl-note">每天收盘时现值减去投入，0 以上表示比一直拿着 USDC 赚得多，含 ETH 涨跌。</p>
         <h3 class="lp-subhead" id="days-title">每日明细</h3>
         <div class="lp-tablewrap">
           <table>
@@ -266,11 +285,11 @@
         <div>
           <h3 class="lp-subhead">数字</h3>
           <ul>
-            <li>投入：从外面转进钱包的钱，按到账时的价格算美元。现值：钱包里的币、池子里的币和没领的奖励，按现在的价格算。钱全部转走的钱包只看对比一直持有 USDC 的盈亏，盈亏比例和对比原币不再算。</li>
+            <li>投入：从外面转进钱包的钱，按到账时的价格算美元。现值：钱包里的币、池子里的币和没领的奖励，按现在的价格算。钱全部转走的钱包只看对比一直持有 USDC 的盈亏，盈亏比例、对比原币和对比 ETH 不再算。</li>
             <li>仓位卡片最后一行“没放进池子”：钱包里自己拿着、没放进池子的 ETH 和其他资产（USDC、AERO 等），不赚利息；还没领的奖励和手续费不算在里面。</li>
             <li>利息：领到和待领的 AERO 奖励（按当天收盘价）加上交易手续费；今天是截至目前的数。</li>
             <li>近 7 日年化：这几天的利息 ÷ 池子里的平均资金 × 365，只按池子里的钱算。每日年化同样算，今天按已经过去的时间折算成一整天；收益率变低，是 AERO 跌了、分得少了，还是没质押只赚手续费，指上去就能看出。</li>
-            <li>对比拿着原币不动：现值减去带进来的币现在值多少，差额含利息、无常损失和换币。对比一直持有 USDC：现值减去投入，含利息，也含 ETH 涨跌。</li>
+            <li>对比一直持有 USDC：现值减去投入，含利息，也含 ETH 涨跌。对比拿着原币不动：现值减去带进来的币现在值多少，副标题列出原币的组成（ETH、稳定币和其他），差额含利息、无常损失和换币；如果带进来的主要是稳定币，这个数就会和对比 USDC 很接近。对比一直持有 ETH：假设每笔转入按到账时的价格全换成 ETH（转出按当时价格卖出，扣空为止），现值减去这些 ETH 现在值多少；适合把单边 LP 当接 ETH 或按币本位看时对照。</li>
             <li>按周、按月看时，利息是这些天加起来；当周（当月）盈亏是这段时间累计盈亏的变化，累计盈亏按最后一天算。</li>
           </ul>
         </div>
@@ -639,6 +658,29 @@
     return `没放进池子：${[eth >= 0.005 && `${fmtEth(eth)} ETH（${fmtUsd(eth * s.eth_usd)}）`, rest >= 1 && `其他资产 ${fmtUsd(rest)}`].filter(Boolean).join('、')}，不赚利息。`;
   }
   /* outside:end */
+  /* hodlsub:start */
+  // Subtitles of 对比拿着原币不动 and 对比一直持有 ETH: show what the benchmark holds so a wallet funded
+  // mostly in stablecoins (or in ETH) explains itself at a glance.
+  function hodlSub(s) {
+    if (s?.hodl_usd == null) return '—';
+    const eth = s.hodl_eth ?? 0, rest = s.hodl_rest_usd;
+    if (rest == null) return `原币现值 ${fmtUsd(s.hodl_usd)}`;
+    const stable = s.hodl_stable_usd, parts = [];
+    if (eth >= 0.005) parts.push(`${fmtEth(eth)} ETH`);
+    if (stable != null) {
+      if (stable >= 1) parts.push(`${fmtUsd(stable)} 稳定币`);
+      if (rest - stable >= 1) parts.push(`${fmtUsd(rest - stable)} 其他`);
+    } else if (rest >= 1) {
+      parts.push(`${fmtUsd(rest)} 其他`);
+    }
+    return parts.length ? `原币现值 ${fmtUsd(s.hodl_usd)}（${parts.join(' + ')}）` : `原币现值 ${fmtUsd(s.hodl_usd)}`;
+  }
+  function allEthSub(s) {
+    if (s?.all_eth_usd == null) return '—';
+    const eth = s.all_eth ?? 0;
+    return eth >= 0.005 ? `全拿 ETH 现值 ${fmtUsd(s.all_eth_usd)}（${fmtEth(eth)} ETH）` : `全拿 ETH 现值 ${fmtUsd(s.all_eth_usd)}`;
+  }
+  /* hodlsub:end */
   /* exitbelow:start */
   // The withdrawal's label when every range of a view is below its own, all ETH: 跌破 for a range, not for an
   // order (a buy order all bought, a sell order back to all ETH). null otherwise.
@@ -1057,39 +1099,49 @@
       .on('mouseleave', () => { tip.hide(); rule.style('display', 'none'); });
   }
 
-  // ---------- P&L against holding USDC: a line around zero; one, or each wallet and the total ----------
-  function drawPnl(rowsAll, sc) {
+  // ---------- P&L against a benchmark (USDC, original coins, or all ETH): a line around zero ----------
+  const PNL_BENCH = {
+    usdc: { field: 'pnl_usd', title: '对比一直持有 USDC 的盈亏', short: '累计盈亏', note: '每天收盘时现值减去投入，0 以上表示比一直拿着 USDC 赚得多，含 ETH 涨跌。' },
+    hodl: { field: 'vs_hodl_usd', title: '对比拿着原币不动的盈亏', short: '对比原币', note: '每天收盘时现值减去原币当时的价值，0 以上表示比原样拿着赚得多，含利息、无常损失和换币。' },
+    eth: { field: 'vs_eth_usd', title: '对比一直持有 ETH 的盈亏', short: '对比一直拿 ETH', note: '每天收盘时现值减去按到账价全换成 ETH 后的价值，0 以上表示跑赢一直拿 ETH。' },
+  };
+  function drawPnl(rowsAll, sc, bench = 'usdc') {
+    const meta = PNL_BENCH[bench] ?? PNL_BENCH.usdc;
+    const val = (r) => r[meta.field];
+    setText($('pnl-title'), meta.title);
+    setText($('pnl-note'), meta.note);
+    $('pnl-bench').querySelectorAll('button[data-bench]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.bench === bench)));
     const box = $('pnl-chart');
     box.replaceChildren();
-    const series = seriesFor(sc).map((x) => ({ ...x, rows: rowsAll.filter((r) => r.scope === x.k).map((r) => ({ ...r, date: parseDay(r.day) })) })).filter((x) => x.rows.length);
+    const series = seriesFor(sc).map((x) => ({ ...x, rows: rowsAll.filter((r) => r.scope === x.k && Number.isFinite(val(r))).map((r) => ({ ...r, date: parseDay(r.day) })) })).filter((x) => x.rows.length);
     if (!series.length) { drawLegend('pnl-legend', []); box.textContent = '还没有盈亏记录。'; return; }
     const multi = series.length > 1;
     const main = series.at(-1), rows = main.rows, last = rows.at(-1);
     // One series keeps the sign colour (green above zero, red below); several are coloured by wallet.
-    if (!multi) main.color = last.pnl_usd >= 0 ? 'var(--color-ok)' : 'var(--color-bad)';
+    if (!multi) main.color = val(last) >= 0 ? 'var(--color-ok)' : 'var(--color-bad)';
     drawLegend('pnl-legend', series);
     const W = box.clientWidth || 600, H = 220, m = { t: 12, b: 24 };
     const svg = d3.select(box).append('svg').attr('width', '100%').attr('viewBox', `0 0 ${W} ${H}`).attr('height', H);
-    const vals = series.flatMap((x) => x.rows.map((r) => r.pnl_usd));
+    const vals = series.flatMap((x) => x.rows.map(val));
     const lo = Math.min(0, d3.min(vals)), hi = Math.max(0, d3.max(vals));
     const pad = (hi - lo) * 0.1 || 10;
     const y = d3.scaleLinear([lo - pad, hi + pad], [H - m.b, m.t]).nice();
     const ticks = y.ticks(4);
     m.l = Math.ceil(measure(svg, ticks.map(fmtTick))) + 8;
-    const endText = (x) => (multi ? `${x.label} ${fmtSigned(x.rows.at(-1).pnl_usd)}` : fmtSigned(x.rows.at(-1).pnl_usd));
+    const endText = (x) => (multi ? `${x.label} ${fmtSigned(val(x.rows.at(-1)))}` : fmtSigned(val(x.rows.at(-1))));
     m.r = Math.ceil(measure(svg, series.map(endText))) + 12;
     const dates = [...new Set(series.flatMap((x) => x.rows.map((r) => +r.date)))].sort((a, b) => a - b).map((t) => new Date(t));
     const x = d3.scaleUtc(dates.length > 1 ? d3.extent(dates) : [d3.utcDay.offset(dates[0], -1), d3.utcDay.offset(dates[0], 1)], [m.l, W - m.r]);
     svg.append('g').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).tickValues(ticks).tickFormat(fmtTick).tickSize(-(W - m.l - m.r))).call(axisStyle);
     svg.append('g').attr('transform', `translate(0,${H - m.b})`).call(d3.axisBottom(x).tickValues(thinDays(dates, W - m.l - m.r)).tickFormat(dayLabel).tickSize(0).tickPadding(8)).call(axisStyle);
     svg.append('line').attr('x1', m.l).attr('x2', W - m.r).attr('y1', y(0)).attr('y2', y(0)).attr('stroke', 'var(--cds-chart-axis)');
-    if (!multi && rows.length > 1) svg.append('path').datum(rows).attr('d', d3.area().x((r) => x(r.date)).y0(y(0)).y1((r) => y(r.pnl_usd))).attr('fill', main.color).attr('opacity', 0.1);
+    if (!multi && rows.length > 1) svg.append('path').datum(rows).attr('d', d3.area().x((r) => x(r.date)).y0(y(0)).y1((r) => y(val(r)))).attr('fill', main.color).attr('opacity', 0.1);
     for (const sr of series) {
-      if (sr.rows.length > 1) svg.append('path').datum(sr.rows).attr('d', d3.line().x((r) => x(r.date)).y((r) => y(r.pnl_usd))).attr('fill', 'none').attr('stroke', sr.color).attr('stroke-width', 2).attr('stroke-dasharray', dashOf(sr, multi)).attr('stroke-linejoin', 'round').attr('stroke-linecap', 'round');
+      if (sr.rows.length > 1) svg.append('path').datum(sr.rows).attr('d', d3.line().x((r) => x(r.date)).y((r) => y(val(r)))).attr('fill', 'none').attr('stroke', sr.color).attr('stroke-width', 2).attr('stroke-dasharray', dashOf(sr, multi)).attr('stroke-linejoin', 'round').attr('stroke-linecap', 'round');
       const l = sr.rows.at(-1);
-      svg.append('circle').attr('cx', x(l.date)).attr('cy', y(l.pnl_usd)).attr('r', 4).attr('fill', sr.color);
+      svg.append('circle').attr('cx', x(l.date)).attr('cy', y(val(l))).attr('r', 4).attr('fill', sr.color);
     }
-    endLabels(svg, series.map((sr) => ({ x: x(sr.rows.at(-1).date) + 8, y: y(sr.rows.at(-1).pnl_usd), text: endText(sr) })), m.t, H - m.b);
+    endLabels(svg, series.map((sr) => ({ x: x(sr.rows.at(-1).date) + 8, y: y(val(sr.rows.at(-1))), text: endText(sr) })), m.t, H - m.b);
     const tip = tipFor(box);
     const dots = series.map((sr) => svg.append('circle').attr('r', 4).attr('fill', sr.color).attr('stroke', 'var(--color-panel)').attr('stroke-width', 2).style('display', 'none'));
     const bis = d3.bisector((d) => d).center;
@@ -1097,12 +1149,13 @@
       .on('mousemove touchstart touchmove', (ev) => {
         const [px] = d3.pointer(ev.touches ? ev.touches[0] : ev, svg.node());
         const date = dates[bis(dates, x.invert(px))], at = (sr) => sr.rows.find((r) => +r.date === +date);
-        series.forEach((sr, i) => { const r = at(sr); dots[i].style('display', r ? null : 'none'); if (r) dots[i].attr('cx', x(r.date)).attr('cy', y(r.pnl_usd)); });
+        series.forEach((sr, i) => { const r = at(sr); dots[i].style('display', r ? null : 'none'); if (r) dots[i].attr('cx', x(r.date)).attr('cy', y(val(r))); });
         const r = at(main) ?? series.map(at).find(Boolean);
+        const idx = rows.indexOf(r), prev = idx > 0 ? rows[idx - 1] : null;
         const lines = multi
-          ? [...series.map((sr) => [`${sr.label} 累计盈亏`, at(sr) ? fmtSigned(at(sr).pnl_usd) : '—']), ['ETH 价格', fmtUsd(r.eth_usd)]]
-          : [['累计盈亏', fmtSigned(r.pnl_usd)], ['当日盈亏', fmtSigned(r.pnl_day_usd)], ['其中利息', fmtUsd(r.earn_usd)], ['ETH 价格', fmtUsd(r.eth_usd)]];
-        tip.show(toBox(box, W, x(date)), y(r.pnl_usd), md(r.day) + (r.partial ? '（至今）' : ''), lines);
+          ? [...series.map((sr) => [`${sr.label} ${meta.short}`, at(sr) ? fmtSigned(val(at(sr))) : '—']), ['ETH 价格', fmtUsd(r.eth_usd)]]
+          : [[meta.short, fmtSigned(val(r))], ...(bench === 'usdc' ? [['当日盈亏', fmtSigned(r.pnl_day_usd)]] : prev ? [['当日变化', fmtSigned(val(r) - val(prev))]] : []), ['其中利息', fmtUsd(r.earn_usd)], ['ETH 价格', fmtUsd(r.eth_usd)]];
+        tip.show(toBox(box, W, x(date)), y(val(r)), md(r.day) + (r.partial ? '（至今）' : ''), lines);
       })
       .on('mouseleave', () => { tip.hide(); dots.forEach((d) => d.style('display', 'none')); });
   }
@@ -1130,6 +1183,7 @@
       ['现值', (r) => fmtUsd(r.value_usd)],
       ['对比一直持有 USDC', (r) => fmtSigned(r.pnl_usd), (r) => r.pnl_usd],
       ['对比拿着原币不动', (r) => (r.vs_hodl_usd == null || emptied(r) ? '—' : fmtSigned(r.vs_hodl_usd)), (r) => (emptied(r) ? 0 : r.vs_hodl_usd)],
+      ['对比一直持有 ETH', (r) => (r.vs_eth_usd == null || emptied(r) ? '—' : fmtSigned(r.vs_eth_usd)), (r) => (emptied(r) ? 0 : r.vs_eth_usd)],
       ['盈亏比例', (r) => (emptied(r) ? '—' : fmtPct(r.pnl_pct)), (r) => (emptied(r) ? 0 : r.pnl_pct)],
       ['累计利息', (r) => fmtUsd(r.earn_total_usd)],
       ['昨日利息', (r) => fmtUsd(r.yesterday_usd)],
@@ -1430,8 +1484,11 @@
     const pnl = value - s.invested_usd;
     // The coins brought in, held as they were: their ETH moves with the live price, the rest stays as published.
     const hodl = s.hodl_eth != null && s.hodl_rest_usd != null ? s.hodl_eth * live.ref + s.hodl_rest_usd : null;
+    const allEth = s.all_eth != null ? s.all_eth * live.ref : null;
     return { ...s, eth_usd: live.ref, value_usd: value, pnl_usd: pnl, pnl_pct: pnlPct(pnl, s.invested_usd),
-      ...(hodl != null ? { hodl_usd: hodl, vs_hodl_usd: value - hodl } : {}), range_state, curve: { ...s.curve, positions: ps }, live_at: live.at };
+      ...(hodl != null ? { hodl_usd: hodl, vs_hodl_usd: value - hodl } : {}),
+      ...(allEth != null ? { all_eth_usd: allEth, vs_eth_usd: value - allEth } : {}),
+      range_state, curve: { ...s.curve, positions: ps }, live_at: live.at };
   }
   const cstDay = (t) => new Date(t + 8 * 3600e3).toISOString().slice(0, 10);
   // Today's row follows the live figures, its 区间外 mark included (its interest stays hourly). Just
@@ -1441,7 +1498,12 @@
     if (!s?.live_at) return rows;
     const day = cstDay(s.live_at), last = rows.filter((r) => r.scope === s.scope).at(-1);
     if (!last) return rows;
-    const now = { pnl_usd: s.pnl_usd, value_usd: s.value_usd, eth_usd: s.eth_usd, range_status: { in: 'in', part: 'part', none: 'none' }[s.range_state] ?? 'out' };
+    const now = {
+      pnl_usd: s.pnl_usd, value_usd: s.value_usd, eth_usd: s.eth_usd,
+      ...(s.vs_hodl_usd != null ? { vs_hodl_usd: s.vs_hodl_usd } : {}),
+      ...(s.vs_eth_usd != null ? { vs_eth_usd: s.vs_eth_usd } : {}),
+      range_status: { in: 'in', part: 'part', none: 'none' }[s.range_state] ?? 'out',
+    };
     if (last.partial && last.day === day) return rows.map((r) => (r === last ? { ...r, ...now, pnl_day_usd: s.pnl_usd - (r.pnl_usd - r.pnl_day_usd) } : r));
     if (last.day >= day) return rows;
     return [...rows.map((r) => (r === last ? { ...r, partial: false } : r)),
@@ -1451,12 +1513,18 @@
   // ---------- by day, week or month; the last 30 / 90 days or all ----------
   // A per-viewer choice, kept in this browser only.
   const VIEW_KEY = 'aero-view';
-  const view = { period: 'day', range: 'all' };
-  try { const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? '{}'); if (['day', 'week', 'month'].includes(v.period)) view.period = v.period; if (['30', '90', 'all'].includes(v.range)) view.range = v.range; } catch {}
+  const view = { period: 'day', range: 'all', bench: 'usdc' };
+  try { const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? '{}'); if (['day', 'week', 'month'].includes(v.period)) view.period = v.period; if (['30', '90', 'all'].includes(v.range)) view.range = v.range; if (['usdc', 'hodl', 'eth'].includes(v.bench)) view.bench = v.bench; } catch {}
   $('viewbar').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.period) view.period = b.dataset.period;
     if (b.dataset.range) view.range = b.dataset.range;
+    try { localStorage.setItem(VIEW_KEY, JSON.stringify(view)); } catch {}
+    draw();
+  });
+  $('pnl-bench').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-bench]'); if (!b) return;
+    view.bench = b.dataset.bench;
     try { localStorage.setItem(VIEW_KEY, JSON.stringify(view)); } catch {}
     draw();
   });
@@ -1592,10 +1660,12 @@
     put('k-apr-sub', !s ? '—' : s.apr_days ? `${s.apr_days} 天赚 ${fmtUsd(s.earn_7d_usd)}` : '还没有完整的一天');
     // A wallet that has sent everything on: only what it made or lost against USDC still means something.
     const gone = emptied(s);
-    put('k-hodl', s?.vs_hodl_usd != null && !gone ? fmtSigned(s.vs_hodl_usd) : '—', gone ? 0 : s?.vs_hodl_usd);
-    put('k-hodl-sub', gone ? '钱已全部转出' : s?.hodl_usd != null ? `原币现在值 ${fmtUsd(s.hodl_usd)}` : '—');
     put('k-pnl', s ? fmtSigned(s.pnl_usd) : '—', s?.pnl_usd);
     put('k-pnl-pct', !s ? '—' : gone ? '钱已全部转出' : fmtPct(s.pnl_pct), gone ? 0 : s?.pnl_pct);
+    put('k-hodl', s?.vs_hodl_usd != null && !gone ? fmtSigned(s.vs_hodl_usd) : '—', gone ? 0 : s?.vs_hodl_usd);
+    put('k-hodl-sub', gone ? '钱已全部转出' : hodlSub(s));
+    put('k-eth', s?.vs_eth_usd != null && !gone ? fmtSigned(s.vs_eth_usd) : '—', gone ? 0 : s?.vs_eth_usd);
+    put('k-eth-sub', gone ? '钱已全部转出' : allEthSub(s));
     put('k-invested', s ? `现值 ${fmtUsd(s.value_usd)}，投入 ${fmtUsd(s.invested_usd)}` : '—');
     // In 收益明细: the AERO not sold yet, and what the interest is made of.
     const unsold = s ? (s.aero_held ?? 0) + (s.aero_pending ?? 0) : null;
@@ -1618,7 +1688,7 @@
     if (D.status === 'ok') {
       const v = viewRows(D, lives, sc);
       drawViewbar(v.n, v.range);
-      if (earnOpen()) { drawInterest(v.grouped, sc, view.period); drawApr(v.grouped, sc, view.period); drawPnl(v.rows, sc); drawDays(v.grouped, sc, view.period); }
+      if (earnOpen()) { drawInterest(v.grouped, sc, view.period); drawApr(v.grouped, sc, view.period); drawPnl(v.rows, sc, view.bench); drawDays(v.grouped, sc, view.period); }
     }
   }
   // A live price changes only the price-driven parts; leave a chart alone while its tooltip is open.
@@ -1632,7 +1702,7 @@
       drawViewbar(v.n, v.range);
       if (!tipOpen('interest-chart')) drawInterest(v.grouped, sc, view.period);
       if (!tipOpen('apr-chart')) drawApr(v.grouped, sc, view.period);
-      if (!tipOpen('pnl-chart')) drawPnl(v.rows, sc);
+      if (!tipOpen('pnl-chart')) drawPnl(v.rows, sc, view.bench);
       drawDays(v.grouped, sc, view.period);
     }
   }

@@ -595,6 +595,8 @@ test('src/run.mjs reads orders as the test above does, and publishes what the pa
     "const extra = WALLETS.find((w) => w.key === key)?.extra ? 'all' : 'base'",
     "if (!peerIncreases.has(extra)) peerIncreases.set(extra, (extra === 'all' ? WALLETS : BASE_READY).flatMap((w) => walletData[w.key].lpEvents.filter((y) => y.type === 'increase')))",
     "const restHeld = (s) => [...Object.entries(s.balances), ...(s.escrow ?? [])].reduce((a, [t, raw]) => a + (hodlKey(t) === 'ETH' ? 0 : valueOf(t, raw, pNowCurve)), 0)",
-    'eth_units_wallet: r6(wallEth), wallet_rest_usd: r2(keys.reduce((a, k) => a + restHeld(snaps[k][head]), 0))', 'pnl_pct: invested > 0 ? r6(pnl / invested) : null'])
+    'eth_units_wallet: r6(wallEth), wallet_rest_usd: r2(keys.reduce((a, k) => a + restHeld(snaps[k][head]), 0))', 'pnl_pct: invested > 0 ? r6(pnl / invested) : null',
+    'hodl_eth: r6(hodlEthUnits), hodl_rest_usd: r2(hodl - hodlEthUnits * pNow.eth), hodl_stable_usd: hodlStable',
+    'all_eth: r6(n.c.ethHodl), all_eth_usd: allEth, vs_eth_usd: r2(value - allEth)'])
     assert.ok(run.includes(text), `src/run.mjs no longer says: ${text}`)
 })

@@ -10,7 +10,7 @@ import { buildLedger, isExternal, owedPrincipal, positionsAt, gaugesAt } from '.
 import { escrowByAsset } from '../lib/orders.mjs'
 import { matchCrossChain } from '../lib/crosschain.mjs'
 import { usdCurve, amountsAtUsd, orderOf, openingDeposit } from '../lib/curve.mjs'
-import { hodlHeld } from '../lib/hodl.mjs'
+import { hodlHeld, hodlEth } from '../lib/hodl.mjs'
 import { snapshot } from '../lib/snapshot.mjs'
 import { pricesAt, usdOf, savePrices } from '../lib/prices.mjs'
 import { samplePools, readPoolCache, blockFinder, poolStats, stayShare, ethVol, rangeLoss, lineRun } from '../lib/pools.mjs'
@@ -640,7 +640,10 @@ function cumulative(keys, b) {
   const flows = keys.flatMap((k) => upTo(walletData[k].flows).filter((f) => !within(k, f, f.kind)))
   const invested = sum(flows, (f) => f.usd)
   // "Just held it" (lib/hodl.mjs): what came in stays in its own coin; what went out comes out of it.
-  const hodl = hodlHeld([...flows].sort((x, y) => x.block - y.block).map((f) => ({ ...f, prices: prices[f.block] })), hodlKey, valueOf)
+  // Within the same block inflows come first so simultaneous inflows and outflows net cleanly.
+  const ordered = [...flows].sort((x, y) => x.block - y.block || (y.usd > 0) - (x.usd > 0)).map((f) => ({ ...f, prices: prices[f.block] }))
+  const hodl = hodlHeld(ordered, hodlKey, valueOf)
+  const ethHodl = hodlEth(ordered)
   const claimed = keys.flatMap((k) => upTo(walletData[k].rewards)).reduce((a, r) => a + r.amount, 0n)
   const feeTok = {}
   for (const f of keys.flatMap((k) => upTo(walletData[k].fees))) {
@@ -651,7 +654,7 @@ function cumulative(keys, b) {
   // AERO that left (sold, sent) and AERO brought in from outside, for the AERO price step.
   const aeroOutUsd = sum(keys.flatMap((k) => upTo(walletData[k].aeroOut).filter((x) => !within(k, x, x.cls))), (x) => x.usd)
   const aeroInUnits = flows.filter((f) => isAero(f.asset) && big(f.amount) > 0n).reduce((a, f) => a + big(f.amount), 0n)
-  return { invested, hodl, claimed, feeTok, gasWei, aeroOutUsd, aeroInUnits }
+  return { invested, hodl, ethHodl, claimed, feeTok, gasWei, aeroOutUsd, aeroInUnits }
 }
 
 function scopeAt(keys, b) {
@@ -661,10 +664,11 @@ function scopeAt(keys, b) {
   const feeAccrued = { ...c.feeTok }
   for (const v of vs) for (const [t, a] of Object.entries(v.feeTok)) feeAccrued[t] = (feeAccrued[t] ?? 0n) + a
   const hodl = sum([...c.hodl], ([k, a]) => valueOf(k, a, p))
+  const ethHodlUsd = c.ethHodl * p.eth
   const pendingAero = sum(vs, (v) => v.pendingAero)
   const aeroHeld = units(keys.reduce((a, k) => a + [...Object.entries(snaps[k][b].balances), ...(snaps[k][b].escrow ?? [])].reduce((x, [t, raw]) => x + (isAero(t) ? raw : 0n), 0n), 0n), 18)
   return {
-    b, p, c, feeAccrued, hodl, pendingAero, aeroHeld,
+    b, p, c, feeAccrued, hodl, ethHodlUsd, pendingAero, aeroHeld,
     value: sum(vs, (v) => v.total), lp: sum(vs, (v) => v.lp), wallet: sum(vs, (v) => v.wallet), pending: sum(vs, (v) => v.pending), feesNow: sum(vs, (v) => v.fees),
     owedUsd: sum(vs, (v) => v.owedUsd), lpEth: sum(vs, (v) => v.lpEth), range: vs.map((v) => v.range),
     aeroAccrued: units(c.claimed, 18) + pendingAero,
@@ -810,7 +814,7 @@ for (const w of WALLETS) {
     const earnAeroUsd = earnAero * (cur.p.aero ?? 0)
     cum += earnAeroUsd + feeUsd
     if (started) {
-      const value = r2(cur.value), invested = r2(cur.c.invested), hodl = r2(cur.hodl)
+      const value = r2(cur.value), invested = r2(cur.c.invested), hodl = r2(cur.hodl), allEth = r2(cur.ethHodlUsd)
       const pnl = r2(value - invested), earn = r2(r2(earnAeroUsd) + r2(feeUsd))
       const tw = lpTimeWeighted(w.key, prev.b, b), days = (tsOfBlock(b) - tsOfBlock(prev.b)) / 86400
       prevPnl ??= 0 // the first reported day carries everything before it, so the days add up to the total
@@ -825,6 +829,7 @@ for (const w of WALLETS) {
         day: d, scope: w.key, scope_label: w.label, partial: d === today,
         earn_aero: r6(earnAero), earn_aero_usd: r2(earnAeroUsd), earn_fee_usd: r2(feeUsd), earn_usd: r2(r2(earnAeroUsd) + r2(feeUsd)), earn_cum_usd: r2(cum),
         value_usd: value, invested_usd: invested, pnl_usd: r2(value - invested), hodl_usd: hodl, vs_hodl_usd: r2(value - hodl),
+        all_eth_usd: allEth, vs_eth_usd: r2(value - allEth),
         lp_usd: r2(cur.lp), lp_tw_usd: r2(tw), span_days: r6(days), apr_day: yearly(earn, tw, days), aero_per_1k: per1k(earnAero, tw, days),
         // How much of the day the money was in the pool: low on a day it went in or came out, when the
         // rate rests on a few hours.
@@ -849,9 +854,12 @@ for (const sc of SCOPES.filter((x) => x.key === 'total' || x.group)) {
     const t = { day: d, scope: sc.key, scope_label: sc.label, partial: d === today, earn_aero: r6(sum(rows, (r) => r.earn_aero)) }
     for (const f of MONEY) t[f] = r2(sum(rows, (r) => r[f]))
     // Holding transfers between the wallets is not a change of what they hold together.
-    t.hodl_usd = r2(scopeAt(sc.wallets, rows[0].block).hodl)
+    const atDay = scopeAt(sc.wallets, rows[0].block)
+    t.hodl_usd = r2(atDay.hodl)
+    t.all_eth_usd = r2(atDay.ethHodlUsd)
     t.pnl_usd = r2(t.value_usd - t.invested_usd)
     t.vs_hodl_usd = r2(t.value_usd - t.hodl_usd)
+    t.vs_eth_usd = r2(t.value_usd - t.all_eth_usd)
     t.eth_usd = rows[0].eth_usd; t.aero_usd = rows[0].aero_usd; t.block = rows[0].block
     t.range_status = combineRange(rows.map((r) => r.range_status)); t.lp_eth = r6(sum(rows, (r) => r.lp_eth))
     t.span_days = rows[0].span_days; t.apr_day = yearly(t.earn_usd, t.lp_tw_usd, t.span_days); t.aero_per_1k = per1k(t.earn_aero, t.lp_tw_usd, t.span_days)
@@ -1101,7 +1109,9 @@ for (const sc of SCOPES) {
   const last = rows.at(-1), prevRow = rows.at(-2)
   const finished = rows.filter((r) => !r.partial).slice(-7)
   const twLp = sum(finished, (r) => r.lp_tw_usd), earnN = sum(finished, (r) => r.earn_usd)
-  const value = last?.value_usd ?? r2(n.value), invested = last?.invested_usd ?? r2(n.c.invested), hodl = last?.hodl_usd ?? r2(n.hodl)
+  const value = last?.value_usd ?? r2(n.value), invested = last?.invested_usd ?? r2(n.c.invested), hodl = last?.hodl_usd ?? r2(n.hodl), allEth = last?.all_eth_usd ?? r2(n.ethHodlUsd)
+  const hodlEthUnits = units(n.c.hodl.get('ETH') ?? 0n, 18)
+  const hodlStable = r2(sum([...n.c.hodl], ([k, a]) => (ALL_TOKENS[k]?.price === 'usd' ? valueOf(k, a, pNow) : 0)))
   const rewards = r2(sum(rows, (r) => r.earn_aero_usd)), fees = r2(sum(rows, (r) => r.earn_fee_usd))
   const gasEth = units(n.c.gasWei, 18), gasUsd = r2(gasEth * pNow.eth)
   const pnl = r2(value - invested)
@@ -1117,8 +1127,10 @@ for (const sc of SCOPES) {
     // Against the money put in, net of what came out: none once more came out than went in.
     invested_usd: invested, value_usd: value, pnl_usd: pnl, pnl_pct: invested > 0 ? r6(pnl / invested) : null,
     hodl_usd: hodl, vs_hodl_usd: r2(value - hodl),
-    // The held coins split so the page can move them with the live ETH price: the ETH, and the rest in dollars.
-    hodl_eth: r6(units(n.c.hodl.get('ETH') ?? 0n, 18)), hodl_rest_usd: r2(hodl - units(n.c.hodl.get('ETH') ?? 0n, 18) * pNow.eth),
+    // The held coins split so the page can move them with the live ETH price and name what they hold.
+    hodl_eth: r6(hodlEthUnits), hodl_rest_usd: r2(hodl - hodlEthUnits * pNow.eth), hodl_stable_usd: hodlStable,
+    // What if every dollar put in had bought ETH at the time: its ETH units so the page moves it with the live price.
+    all_eth: r6(n.c.ethHodl), all_eth_usd: allEth, vs_eth_usd: r2(value - allEth),
     earn_total_usd: r2(rewards + fees), rewards_usd: rewards, fees_usd: fees,
     // Counted from the days, as rewards_usd is: AERO already unclaimed when a chain's tracking started
     // was money put in, not earned.

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { hodlHeld } from '../lib/hodl.mjs'
+import { hodlHeld, hodlEth } from '../lib/hodl.mjs'
 
 const E = 10n ** 18n, U = 10n ** 6n
 const key = (a) => (a === 'WETH' ? 'ETH' : a)
@@ -33,4 +33,24 @@ test('taking out more than is held empties the holdings and goes no further', ()
     { asset: 'ETH', amount: E, usd: 2000, prices: { eth: 2000 } },
   ])
   assert.deepEqual(h, { USDC: 0n, ETH: E })
+})
+
+test('hodlEth converts each inflow and outflow to ETH at that time\'s price', () => {
+  // $4,000 in at $2,000/ETH (2 ETH), $3,000 in at $1,500/ETH (2 ETH), $1,500 out at $3,000/ETH (-0.5 ETH) -> 3.5 ETH.
+  assert.equal(hodlEth([
+    { usd: 4000, prices: { eth: 2000 } },
+    { usd: 3000, prices: { eth: 1500 } },
+    { usd: -1500, prices: { eth: 3000 } },
+  ]), 3.5)
+})
+
+test('hodlEth empties down to zero and ignores zero or unpriced flows', () => {
+  assert.equal(hodlEth([
+    { usd: 2000, prices: { eth: 2000 } },
+    { usd: -5000, prices: { eth: 1000 } },
+    { usd: 0, prices: { eth: 2000 } },
+    { usd: 1000, prices: { eth: 0 } },
+    { usd: 1000, prices: null },
+    { usd: 3000, prices: { eth: 1500 } },
+  ]), 2)
 })

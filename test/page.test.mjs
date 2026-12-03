@@ -554,3 +554,23 @@ test('the withdrawal says 已跌破 for ranges below their own, and only 全是 
   for (const st of ['above', 'in', 'part', 'gap', 'none']) assert.equal(exitBelow(viewOf(st, [pos('buy')])), null, st)
 })
 
+test('the benchmark subtitles name what the original coins and all-ETH hold, with clean fallbacks', () => {
+  const hodlSub = pageFn(['fmt', 'hodlsub'], 'hodlSub')
+  const allEthSub = pageFn(['fmt', 'hodlsub'], 'allEthSub')
+  // ETH + stablecoins + another coin (e.g. BTC).
+  assert.equal(hodlSub({ hodl_usd: 15000, hodl_eth: 2.5, hodl_rest_usd: 10000, hodl_stable_usd: 8800 }), '原币现值 $15,000（2.5 ETH + $8,800 稳定币 + $1,200 其他）')
+  // Stablecoins only, ETH only, ETH + stablecoins.
+  assert.equal(hodlSub({ hodl_usd: 10000, hodl_eth: 0, hodl_rest_usd: 10000, hodl_stable_usd: 10000 }), '原币现值 $10,000（$10,000 稳定币）')
+  assert.equal(hodlSub({ hodl_usd: 6000, hodl_eth: 3, hodl_rest_usd: 0, hodl_stable_usd: 0 }), '原币现值 $6,000（3 ETH）')
+  assert.equal(hodlSub({ hodl_usd: 12000, hodl_eth: 1.5, hodl_rest_usd: 9000, hodl_stable_usd: 9000 }), '原币现值 $12,000（1.5 ETH + $9,000 稳定币）')
+  // Older data without hodl_stable_usd, dust, or missing hodl_usd.
+  assert.equal(hodlSub({ hodl_usd: 12000, hodl_eth: 1.5, hodl_rest_usd: 9000 }), '原币现值 $12,000（1.5 ETH + $9,000 其他）')
+  assert.equal(hodlSub({ hodl_usd: 2.5, hodl_eth: 0.001, hodl_rest_usd: 0.5, hodl_stable_usd: 0.5 }), '原币现值 $2.50')
+  assert.equal(hodlSub({ hodl_usd: 1000 }), '原币现值 $1,000')
+  assert.equal(hodlSub({}), '—')
+  assert.equal(allEthSub({ all_eth_usd: 18000, all_eth: 9.25 }), '全拿 ETH 现值 $18,000（9.25 ETH）')
+  assert.equal(allEthSub({ all_eth_usd: 0, all_eth: 0 }), '全拿 ETH 现值 $0.00')
+  assert.equal(allEthSub({}), '—')
+})
+
+
