@@ -602,7 +602,8 @@ for (const w of WALLETS) {
     const p = prices[e.block]
     const k = `${e.chain}:${e.block}`
     const g = byBlock.get(k) ?? { block: e.block, chain: e.chain, net: 0, gross: 0, hashes: [], review: false }
-    for (const leg of e.legs) if (leg.cls === 'internal') { const v = valueOf(leg.asset, leg.amount, p); g.net += v; g.gross += Math.abs(v) }
+    // A swap against an unpriced token has its other side valued at $0, so it cannot net to zero.
+    for (const leg of e.legs) if (leg.cls === 'internal' && !leg.unpricedSwap) { const v = valueOf(leg.asset, leg.amount, p); g.net += v; g.gross += Math.abs(v) }
     for (const leg of e.legs) if (leg.fromOrder) g.net -= valueOf(leg.asset, leg.amount, p)
     for (const [asset, amount] of escrowIn.get(e.hash) ?? []) g.net += valueOf(asset, amount, p)
     for (const x of lpEvents.filter((y) => y.hash === e.hash)) g.net += x.type === 'increase' ? x.usd : -x.usd
@@ -971,10 +972,21 @@ const toCheck = (keys) => {
   return out.sort((a, b) => b.block - a.block)
 }
 
-const unpricedSymbols = {}
+const unpricedSymbols = {}, unpricedHeld = new Set() // `${walletKey}:${chain}:${address}`
 for (const t of unpricedOf(WALLETS.map((w) => w.key))) {
   const c = chainOf(t.chain)
   unpricedSymbols[t.address] = await clientOf(c).readContract({ address: t.address, abi: erc20Abi, functionName: 'symbol', blockNumber: BigInt(c.key === 'base' ? head : ext[c.key].head) }).catch(() => null)
+}
+for (const w of WALLETS) {
+  const pos = snaps[w.key][head].positions
+  for (const t of unpricedOf([w.key])) {
+    const inPos = pos.some((x) => (x.chain ?? 'base') === t.chain && ((x.token0 === t.address && (x.liquidity > 0n || x.fees0 > 0n)) || (x.token1 === t.address && (x.liquidity > 0n || x.fees1 > 0n))))
+    if (inPos) { unpricedHeld.add(`${w.key}:${t.chain}:${t.address}`); continue }
+    const c = chainOf(t.chain), bn = BigInt(c.key === 'base' ? head : ext[c.key].head)
+    const bal = await clientOf(c).readContract({ address: t.address, abi: erc20Abi, functionName: 'balanceOf', args: [w.address], blockNumber: bn }).catch(() => null)
+    // Conservative: if the balance read fails, treat the token as still held.
+    if (bal == null || bal > 0n) unpricedHeld.add(`${w.key}:${t.chain}:${t.address}`)
+  }
 }
 
 // The pools compared for some wallets: what a position as wide as theirs, holding all their money,
@@ -1144,7 +1156,7 @@ for (const sc of SCOPES) {
     flagged: sum(sc.wallets, (k) => walletData[k].flagged.length + walletData[k].warnings.length),
     to_check_count: checks.length, to_check: checks.slice(0, 20).map(({ block, ...x }) => x), to_check_txs: [...new Set(checks.map((x) => x.tx))],
     ...ethPrices(sc.wallets, invested, r2(rewards + fees), value),
-    unpriced: unpricedOf(sc.wallets).map(({ address, chain }) => ({ address, symbol: unpricedSymbols[address], chain })),
+    unpriced: unpricedOf(sc.wallets).map(({ address, chain }) => ({ address, symbol: unpricedSymbols[address], chain, held: sc.wallets.some((k) => unpricedHeld.has(`${k}:${chain}:${address}`)) })),
     pool_compare: pools,
     stock_pools: stockList(pools, value),
   })
@@ -1270,7 +1282,10 @@ for (const w of WALLETS) {
       const outs = Object.entries(net).filter(([, a]) => a < 0n), ins = Object.entries(net).filter(([, a]) => a > 0n)
       if (outs.length || ins.length) {
         const fmt = ([a, x]) => `${r6(Math.abs(units(x, decOf(a))))} ${symOf(a)}`
-        const detail = outs.length && ins.length ? `${outs.map(fmt).join(' + ')} → ${ins.map(fmt).join(' + ')}` : outs.length ? `付出 ${outs.map(fmt).join(' + ')}（成交在另一笔交易）` : `收到 ${ins.map(fmt).join(' + ')}（挂单成交）`
+        const unpricedSwap = e.legs.some((x) => x.unpricedSwap)
+        const detail = outs.length && ins.length ? `${outs.map(fmt).join(' + ')} → ${ins.map(fmt).join(' + ')}`
+          : unpricedSwap ? (outs.length ? `${outs.map(fmt).join(' + ')} → 无价代币` : `无价代币 → ${ins.map(fmt).join(' + ')}`)
+          : outs.length ? `付出 ${outs.map(fmt).join(' + ')}（成交在另一笔交易）` : `收到 ${ins.map(fmt).join(' + ')}（挂单成交）`
         const usd = outs.length ? sum(outs, ([x, r]) => -valueOf(x, r, p)) : sum(ins, ([x, r]) => valueOf(x, r, p))
         const wrap = outs.length > 0 && ins.length > 0 && Object.keys(net).every((a) => hodlKey(a) === 'ETH')
         events.push({ ...base, kind: wrap ? '包装 ETH' : '兑换', detail, usd: r2(Math.abs(usd)) })

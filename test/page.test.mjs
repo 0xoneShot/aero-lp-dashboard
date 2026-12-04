@@ -595,4 +595,22 @@ test('the benchmark subtitles name what the original coins and all-ETH hold, wit
   assert.equal(allEthSub({}), '—')
 })
 
+test('unpriced token notice is red while held and muted once cleared', () => {
+  const unpricedWarn = pageFn('unpricedtext', 'unpricedWarn')
+  const a = { address: '0x000000000000000000000000000000000000570c', symbol: 'FOOc' }
+  const b = { address: '0x000000000000000000000000000000000000baba', symbol: null }
+  assert.deepEqual(unpricedWarn([]), { text: '', active: false })
+  assert.deepEqual(unpricedWarn(null), { text: '', active: false })
+  // Legacy entries without `held` stay active (red warning).
+  assert.deepEqual(unpricedWarn([a]), { active: true, text: '有代币没有价格：FOOc，按 $0 算了，现值、盈亏和利息不完整。' })
+  assert.deepEqual(unpricedWarn([{ ...a, held: true }]), { active: true, text: '有代币没有价格：FOOc，按 $0 算了，现值、盈亏和利息不完整。' })
+  // Cleared entries turn into a calm muted note explaining current figures are complete.
+  assert.deepEqual(unpricedWarn([{ ...a, held: false }]), { active: false, text: '历史上持有过没有价格的代币：FOOc（目前已清仓，现在现值和总盈亏已完整，持有期间的历史曲线按 $0 算）。' })
+  // Mixed held + cleared stays active and lists both clearly.
+  assert.deepEqual(unpricedWarn([{ ...b, held: true }, { ...a, held: false }]), {
+    active: true,
+    text: '有代币没有价格：未知代币（0x0000…baba），按 $0 算了，现值、盈亏和利息不完整；历史上还持有过 FOOc（已清仓，持有期间按 $0 算）。',
+  })
+})
+
 

@@ -135,3 +135,28 @@ test('a cross-chain swap between different coins pairs by dollar value, held in 
   assert.deepEqual(matchCrossChain([unkOut, unkIn], canon, dec, { usd }), [])
   assert.deepEqual([unkOut.review, unkIn.review], [true, true])
 })
+
+test('shared bridge message IDs pair across chains even below the value floor, and never on the same chain or backwards in time', () => {
+  const m1 = '0x' + 'aa'.repeat(32), m2 = '0x' + 'bb'.repeat(32), m3 = '0x' + 'cc'.repeat(32)
+  // Discounted cross-chain swap (91% of value) works by message ID even without usd pricing.
+  const swapOut = { ...ev('0x61', 'eth', 1000, 100, 'aero', -200n * E), bridge: 'Hyperlane', msgOut: [m1] }
+  const swapIn = { ...ev('0x62', 'base', 1090, 145, 'usdc-base', 91_000000n), bridge: 'Hyperlane', msgIn: [m1] }
+  const t1 = matchCrossChain([swapOut, swapIn], canon, dec)
+  assert.deepEqual([swapOut.legs[0].cls, swapOut.legs[0].crossSwap, swapIn.legs[0].cls, swapIn.legs[0].crossSwap], ['internal', true, 'internal', true])
+  assert.deepEqual([t1[0].amount, t1[1].received, t1[1].receivedAsset], [200n * E, 91_000000n, 'usdc-base'])
+
+  // Small gas bridge with a large fixed relayer fee (55% received) still pairs via message ID.
+  const gasOut = { ...ev('0x63', 'base', 2000, 200, 'ETH', -(36n * 10n ** 14n)), bridge: 'Hyperlane', msgOut: [m2] }
+  const gasIn = { ...ev('0x64', 'eth', 2120, 260, 'ETH', 20n * 10n ** 14n), bridge: 'Hyperlane', msgIn: [m2] }
+  matchCrossChain([gasOut, gasIn], canon, dec)
+  assert.deepEqual([gasOut.legs[0].cls, gasOut.legs[0].crossSwap, gasIn.legs[0].cls, gasIn.legs[0].crossSwap], ['internal', false, 'internal', false])
+
+  // Same chain, backwards in time, or different message ID: never paired by message ID.
+  const sameChain = [{ ...ev('0x65', 'base', 1000, 100, 'ETH', -1n * E), msgOut: [m3] }, { ...ev('0x66', 'base', 1010, 105, 'ETH', 5n * 10n ** 17n), msgIn: [m3] }]
+  const backwards = [{ ...ev('0x67', 'eth', 1000, 100, 'ETH', 5n * 10n ** 17n), msgIn: [m3] }, { ...ev('0x68', 'base', 1050, 125, 'ETH', -1n * E), msgOut: [m3] }]
+  const different = [{ ...ev('0x69', 'base', 1000, 100, 'ETH', -1n * E), msgOut: [m1] }, { ...ev('0x6a', 'eth', 1050, 125, 'ETH', 5n * 10n ** 17n), msgIn: [m2] }]
+  for (const pair of [sameChain, backwards, different]) {
+    assert.deepEqual(matchCrossChain(pair, canon, dec), [])
+    assert.ok(pair.every((e) => e.legs[0].cls === 'bridge'))
+  }
+})

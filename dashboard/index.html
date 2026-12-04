@@ -1684,9 +1684,19 @@
   // ---------- draw ----------
   const current = () => { const S = dash.data('summary'); return applyLive(S.status === 'ok' ? S.data.find((r) => r.scope === scope()) ?? null : null); };
   const allLive = () => { const S = dash.data('summary'); return S.status === 'ok' ? S.data.map(applyLive) : []; };
+  /* unpricedtext:start */
+  function unpricedWarn(list) {
+    if (!list?.length) return { text: '', active: false };
+    const name = (t) => t.symbol ?? `未知代币（${t.address.slice(0, 6)}…${t.address.slice(-4)}）`;
+    const held = list.filter((t) => t.held !== false), past = list.filter((t) => t.held === false);
+    if (!held.length) return { active: false, text: `历史上持有过没有价格的代币：${past.map(name).join('、')}（目前已清仓，现在现值和总盈亏已完整，持有期间的历史曲线按 $0 算）。` };
+    const head = `有代币没有价格：${held.map(name).join('、')}，按 $0 算了，现值、盈亏和利息不完整`;
+    return { active: true, text: past.length ? `${head}；历史上还持有过 ${past.map(name).join('、')}（已清仓，持有期间按 $0 算）。` : `${head}。` };
+  }
+  /* unpricedtext:end */
   // The header's as-of line (red, and the only stale warning, while the data is old) and the live time;
-  // in 赚了多少, red lines for tokens without a price and transactions the rules could not settle. The
-  // to-check fold is static, only its list refilled when it changes: drawLive runs this every 15 s.
+  // in 赚了多少, red lines for tokens without a price and transactions the rules could not settle (cleared
+  // unpriced tokens are muted). The to-check fold is static, only its list refilled when it changes: drawLive runs this every 15 s.
   function drawHead(s) {
     const hours = staleHours(s), bad = s?.unpriced ?? [], checks = s?.to_check ?? [];
     const asof = $('lp-asof');
@@ -1697,9 +1707,10 @@
     const note = $('lp-live');
     note.className = failed || dataFailed ? 'lp-live-warn' : '';
     setText(note, (!s || hours ? '' : time ? ` · 价格实时 ${time}${failed}` : failed ? ` · ${failed}` : '') + (dataFailed ? ' · 刷新没成功，稍后再试' : s && !hours && noNews && s.as_of === noNews.asOf && Date.now() < noNews.until ? ' · 还没有新数据，大约每 10 分钟更新一次' : ''));
-    const unpriced = $('warn-unpriced');
-    unpriced.hidden = !bad.length;
-    setText(unpriced, bad.length ? `有代币没有价格：${bad.map((t) => t.symbol ?? `未知代币（${t.address.slice(0, 6)}…${t.address.slice(-4)}）`).join('、')}，按 $0 算了，现值、盈亏和利息不完整。` : '');
+    const unpriced = $('warn-unpriced'), u = unpricedWarn(bad);
+    unpriced.hidden = !u.text;
+    unpriced.classList.toggle('lp-muted', !u.active);
+    setText(unpriced, u.text);
     const box = $('checks');
     box.hidden = !checks.length;
     if (checks.length) {
@@ -1719,7 +1730,7 @@
         }));
       }
     }
-    $('lp-warn').hidden = !bad.length && !checks.length;
+    $('lp-warn').hidden = !u.text && !checks.length;
   }
   function drawNumbers(s) {
     const put = (id, text, v) => { const n = $(id); setText(n, text); if (v !== undefined) tone(n, v); };

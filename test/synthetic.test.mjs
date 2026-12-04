@@ -582,6 +582,102 @@ test('an order is read from the opening deposit: a later one-coin top-up, a rang
   assert.equal(ledgerOf([arrive(15), { ...add('0x32', 300, WB, 15, usdOnly), index: 1 }]).b.positions.find((p) => p.tokenId === '15')?.born, 300)
 })
 
+test('swaps against an unpriced token in a wallet\'s own transaction are internal swaps, never money in or out', () => {
+  const STOCK = '0x000000000000000000000000000000000000570c'
+  const ZEROX = '0x0000000000001ff3684f28c67538d4d072c22734' // 0x on Base, in STRATEGY
+  const SETTLE = '0x2ad5004c60e16e54d5007c80ce329adde5b51ef5' // 1inch settlement, in STRATEGY
+  const L = ledgerOf([
+    // Wallet buys an unpriced token through an unknown pool/router: internal + unpricedSwap, no review.
+    { hash: '0xe1', from: WA, logs: [transfer(USDC, WA, FAKE, 1200_000000n), transfer(STOCK, FAKE, WA, 10n * 10n ** 8n)] },
+    // Wallet sells it back through 0x (in STRATEGY): still marked unpricedSwap so the block check skips it.
+    { hash: '0xe2', from: WA, logs: [transfer(STOCK, WA, ZEROX, 10n * 10n ** 8n), transfer(USDC, ZEROX, WA, 950_000000n)] },
+    // Someone else's transaction with an unknown contract and a fake spam token: NOT an internal swap.
+    { hash: '0xe3', from: EOA, logs: [transfer(USDC, FAKE, WA, 500_000000n), transfer(STOCK, WA, FAKE, 10n ** 8n)] },
+    // Solver-filled order through a known settlement contract trading priced vs unpriced: internal + unpricedSwap.
+    { hash: '0xe4', from: EOA, logs: [transfer(USDC, WA, SETTLE, 400_000000n), transfer(STOCK, SETTLE, WA, 3n * 10n ** 8n)] },
+  ])
+  assert.deepEqual(legsOf(L, 'a', '0xe1'), ['0x8335:-1200000000:internal'])
+  assert.deepEqual(legsOf(L, 'a', '0xe2'), ['0x8335:950000000:internal'])
+  assert.deepEqual(legsOf(L, 'a', '0xe3'), ['0x8335:500000000:transfer:review'])
+  assert.deepEqual(legsOf(L, 'a', '0xe4'), ['0x8335:-400000000:internal'])
+  assert.equal(L.a.events.find((e) => e.hash === '0xe1').legs[0].unpricedSwap, true)
+  assert.equal(L.a.events.find((e) => e.hash === '0xe2').legs[0].unpricedSwap, true)
+  assert.equal(L.a.events.find((e) => e.hash === '0xe3').legs[0].unpricedSwap, undefined)
+  assert.equal(L.a.events.find((e) => e.hash === '0xe4').legs[0].unpricedSwap, true)
+  assert.deepEqual(L.a.unpriced, [STOCK])
+})
+
+test('Hyperlane message IDs pair discounted cross-chain swaps and small ETH bridges; messaging ETH fees and router dust are bridge fees', () => {
+  const DISPATCH = '0x769f711d20c679153d382254f59892613b58a97cc876b249134ac25c80f9c814'
+  const PROCESS = '0x0d381c2a574ae8f04e213db7cfb4df8df712cdbd427d9868ffef380660ca6574'
+  const BASE_MB = CHAINS.base.bridgeMsgs.mailbox, ETH_MB = ETHC.bridgeMsgs.mailbox
+  const DID = CHAINS.base.bridgeMsgs.dispatchId, PID = CHAINS.base.bridgeMsgs.processId
+  const META = '0x0fef9e88a7b76bcdbf451780c6774fe32965ee98' // Aero Metarouter, in STRATEGY on both chains
+  const XAERO = ETHC.rewardToken
+  const MSG1 = '0x' + '1a'.repeat(32), MSG2 = '0x' + '2b'.repeat(32)
+
+  // 1) Ethereum -> Base cross-chain swap (xAERO -> USDC at 91% of Base AERO price), with tiny ETH messaging fee + router USDC dust refund.
+  const eth = ledgerOn(ETHC, [
+    { hash: '0xf1', block: 100, ts: 1000, from: WA,
+      eth: { [WA]: { delta: '-50000000000000', legs: [{ cp: META, value: '-50000000000000' }] } },
+      logs: [
+        transfer(XAERO, WA, META, 200n * 10n ** 18n),
+        transfer(ETHC.usdc, META, WA, 2n), // tiny swap rounding dust refunded by Metarouter
+        { address: ETH_MB, topics: [DISPATCH, pad(FAKE)], data: '0x' },
+        { address: ETH_MB, topics: [DID, MSG1], data: '0x' },
+      ] },
+    // Arrival of small ETH gas bridge from Base (57% after relayer fee).
+    { hash: '0xf4', block: 120, ts: 1600, from: EOA,
+      eth: { [WA]: { delta: '2000000000000000', legs: [{ cp: FAKE, value: '2000000000000000' }] } },
+      logs: [
+        { address: ETH_MB, topics: [PROCESS, pad(FAKE)], data: '0x' },
+        { address: ETH_MB, topics: [PID, MSG2], data: '0x' },
+      ] },
+  ])
+  const base = ledgerOn(CHAINS.base, [
+    // Arrival of xAERO -> USDC swap on Base (only 91% of $100 -> below heuristic SWAP_FLOOR).
+    { hash: '0xf2', block: 105, ts: 1120, from: EOA,
+      logs: [
+        transfer(USDC, FAKE, WA, 91_000000n),
+        { address: BASE_MB, topics: [PROCESS, pad(FAKE)], data: '0x' },
+        { address: BASE_MB, topics: [PID, MSG1], data: '0x' },
+      ] },
+    // Pure small ETH bridge from Base -> Ethereum (0.0035 ETH; NOT swallowed as messaging fee).
+    { hash: '0xf3', block: 110, ts: 1500, from: WA,
+      eth: { [WA]: { delta: '-3500000000000000', legs: [{ cp: FAKE, value: '-3500000000000000' }] } },
+      logs: [
+        { address: BASE_MB, topics: [DISPATCH, pad(FAKE)], data: '0x' },
+        { address: BASE_MB, topics: [DID, MSG2], data: '0x' },
+      ] },
+  ])
+  const e1 = eth.a.events.find((e) => e.hash === '0xf1')
+  assert.deepEqual(e1.msgOut, [MSG1])
+  assert.deepEqual(legsOf(eth, 'a', '0xf1'), [`${XAERO.slice(0, 6)}:-200000000000000000000:bridge`, `${ETHC.usdc.slice(0, 6)}:2:internal`, 'ETH:-50000000000000:internal'])
+  assert.equal(e1.legs.find((g) => g.asset === 'ETH').bridgeFee, true)
+  assert.equal(e1.legs.find((g) => g.asset === ETHC.usdc).bridgeFee, true)
+  assert.deepEqual(legsOf(base, 'a', '0xf3'), ['ETH:-3500000000000000:bridge'])
+  assert.deepEqual(base.a.events.find((e) => e.hash === '0xf3').msgOut, [MSG2])
+  assert.deepEqual(base.a.events.find((e) => e.hash === '0xf2').msgIn, [MSG1])
+  assert.deepEqual(eth.a.events.find((e) => e.hash === '0xf4').msgIn, [MSG2])
+
+  const all = [
+    ...eth.a.events.map((e) => ({ ...e, chain: 'eth' })),
+    ...base.a.events.map((e) => ({ ...e, chain: 'base' })),
+  ]
+  const canon = (a) => (a === XAERO ? AERO : a === ETHC.usdc ? USDC : a)
+  const dec = (a) => (canon(a) === USDC ? 6 : 18)
+  const usd = (g) => (Math.abs(Number(g.amount)) / 10 ** dec(g.asset)) * (canon(g.asset) === AERO ? 0.5 : canon(g.asset) === 'ETH' ? 2000 : 1)
+  matchCrossChain(all, canon, dec, { usd })
+  assert.deepEqual(all.find((e) => e.hash === '0xf1').legs.find((g) => g.asset === XAERO).cls, 'internal')
+  assert.equal(all.find((e) => e.hash === '0xf1').legs.find((g) => g.asset === XAERO).crossSwap, true)
+  assert.equal(all.find((e) => e.hash === '0xf2').legs[0].cls, 'internal')
+  assert.equal(all.find((e) => e.hash === '0xf2').legs[0].crossSwap, true)
+  assert.equal(all.find((e) => e.hash === '0xf3').legs[0].cls, 'internal')
+  assert.equal(all.find((e) => e.hash === '0xf3').legs[0].crossSwap, false)
+  assert.equal(all.find((e) => e.hash === '0xf4').legs[0].cls, 'internal')
+  assert.equal(all.find((e) => e.hash === '0xf4').legs[0].crossSwap, false)
+})
+
 // src/run.mjs runs the update when loaded, so what the test above stands in for is held as text (without its
 // comments): it reads each event's own chain block, a position's opening among the wallets it is counted with,
 // and publishes the wallets' own holdings and pnl_pct as the page reads them.
@@ -597,6 +693,8 @@ test('src/run.mjs reads orders as the test above does, and publishes what the pa
     "const restHeld = (s) => [...Object.entries(s.balances), ...(s.escrow ?? [])].reduce((a, [t, raw]) => a + (hodlKey(t) === 'ETH' ? 0 : valueOf(t, raw, pNowCurve)), 0)",
     'eth_units_wallet: r6(wallEth), wallet_rest_usd: r2(keys.reduce((a, k) => a + restHeld(snaps[k][head]), 0))', 'pnl_pct: invested > 0 ? r6(pnl / invested) : null',
     'hodl_eth: r6(hodlEthUnits), hodl_rest_usd: r2(hodl - hodlEthUnits * pNow.eth), hodl_stable_usd: hodlStable',
-    'all_eth: r6(n.c.ethHodl), all_eth_usd: allEth, vs_eth_usd: r2(value - allEth)'])
+    'all_eth: r6(n.c.ethHodl), all_eth_usd: allEth, vs_eth_usd: r2(value - allEth)',
+    "for (const leg of e.legs) if (leg.cls === 'internal' && !leg.unpricedSwap)",
+    'held: sc.wallets.some((k) => unpricedHeld.has(`${k}:${chain}:${address}`))'])
     assert.ok(run.includes(text), `src/run.mjs no longer says: ${text}`)
 })
