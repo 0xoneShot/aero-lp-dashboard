@@ -316,7 +316,7 @@
             <li>表格固定按 Aero 的 ±3.5% 宽度、把你全部的钱放进去算，已算上放进去后被摊薄的部分，换了仓位或隔几天再看都能直接比。区间越窄年化越高：宽度减半，年化大约翻倍；你实际的年化还要看自己仓位的宽度。</li>
             <li>平常：近 7 天每天年化的中位数。大字是平常和 24 小时里较低的那个：资金涌进来、收益被摊薄时马上看得出，某一天暴涨也不会被当真。都假设仓位一直在区间正中，实际还要看在区间内的时间。</li>
             <li>损耗线：按近 7 天 ETH 的波动，±3.5% 的仓位在区间里时，平均每年比拿着原币不动少赚多少；表格里的年化要高过它才划算。平常和它都按 ±3.5% 算，可以直接比。没算涨跌方向，看涨 ETH 时门槛更高。仓位卡片里还写平常已经连续多久高过（或低于）损耗线：每个整点按那时的平常和损耗线重算一遍往回数，最多看 7 天；钱不在表格里的任何一个池子时（比如只有 WETH/cbBTC 仓位），看表格里最高的那个池子。</li>
-            <li>出区间多久：从每小时的整点更新第一次看到仓位出区间算起（刚出区间的头一个小时，这一行可能还没出现），满 24 小时手机会提醒。涨出区间（全是 USDC）时，平常高过损耗线就写按现价重挂的上下沿（和原来一样宽，对齐池子的刻度）和先换多少，低于写“放回去不划算”。跌出区间（全是 ETH）或者已经撤出、钱包里拿着 ETH 等着时，门槛更高：平常要连续满 3 天高过损耗线至少 80 个百分点、且最近 24 小时也高于损耗线才建议放回去，并按你的 ETH 成本价给出预计磨底月数，以及 40% 分仓（留 60% ETH 守成本价）和全仓各自先换多少 ETH 成 USDC；没达标时先拿着 ETH，等条件达标后手机会主动提醒。要换多少只算撤出来的仓位（或钱包里的 ETH），奖励不动。</li>
+            <li>出区间多久与提醒：从每小时的整点更新第一次看到仓位出区间算起（刚出区间的头一个小时，这一行可能还没出现），满 24 小时手机会提醒。涨出区间（全是 USDC）时，平常高过损耗线就写按现价重挂的上下沿（和原来一样宽，对齐池子的刻度）和先换多少，低于写“放回去不划算”。跌出区间（全是 ETH）或者已经撤出、钱包里拿着 ETH 等着时，门槛更高：优先看 Base 和以太坊两条已追踪链，平常要连续满 3 天高过损耗线至少 80 个百分点、且最近 24 小时也高于损耗线才建议放回去（原池子没达标但另一条已追踪链达标时也会提示），并按你的 ETH 成本价给出预计磨底月数，以及 40% 分仓（留 60% ETH 守成本价）和全仓各自先换多少 ETH 成 USDC；没达标时先拿着 ETH，等条件达标后手机会主动提醒。在区间内时，若平常连续满 3 天低于损耗线且最近 24 小时也低于损耗线，会发一条温和预警提示可考虑撤出或出界后暂缓重挂。做 40% 分仓进池、钱包里仍留着明显 ETH 仓位守成本价时，「ETH 涨到成本价以上」提醒照常生效。要换多少只算撤出来的仓位（或钱包里的 ETH），奖励不动。</li>
             <li>挂单：开仓时价格不在区间里、只放了一种币的仓位，比如只放 USDC 挂在现价下面、等跌下来买 ETH，或者只放 ETH 挂在上面、等涨上去卖。看板按挂单写：从哪个价开始成交，全部成交能换多少、均价多少（区间上下沿的几何平均）。它本来就在区间外等着，所以不数出区间多久、不写重挂；手机在开始成交、全部成交、回到挂单区间和回到未成交时各提醒一次。按开仓那一笔认，之后只补一种币不算；看板记录以前开的、从没追踪的地址转来的认不出，按普通仓位写（网页加的地址转给原有钱包的也认不出：原有钱包的账只认它们自己）。</li>
             <li>“对你最划算的”、每天多挣多少和换池子的手机提醒按你仓位的宽度算，所以和表格里的数不一样。差 30 个百分点以内算差不多：你现在的收益和最高的差不多就不动；要动的话，差不多的里面先看钱已经在的，再看看板能追踪的，再看扣掉成本后一周多挣多少。成本是估算：两边的 gas、一半的钱兑换（0.05%）、跨链（0.05%）。</li>
             <li>换池子的手机提醒：某个钱包的去处数据满 7 天，平常和 24 小时都比现在的仓位高 30 个百分点以上，稳定领先（近 7 天较差的日子也比现在高，最近两个 Aero 周都领先），3 天内回本，提醒一次；看合计时不提醒，按各个钱包提醒。</li>
@@ -446,6 +446,11 @@
   // (the column the loss line sits under), against the loss line, both at the table's width.
   /* putback:start */
   const REENTER = { spread: 0.8, holdMs: 72 * 3600e3, rearmSpread: 0.4, split: 0.4, inRange: 0.7, drag: 0.03 };
+  const UNDER = { holdMs: 72 * 3600e3 };
+  const SWITCH_GAP = 0.3;
+  const TRACKED_CHAINS = new Set(['base', 'eth']);
+  const isTrackedChain = (c) => TRACKED_CHAINS.has(c ?? 'base');
+  const eligiblePool = (p) => Boolean(p?.fixed && !p.stale && !(p.missing_hours > 0) && (p.days == null || p.days >= 7));
   function putBackRates(poolRow, costLine) {
     const mode = poolRow?.here === 'unstaked' ? 'fee' : 'staked';
     const usual = poolRow?.fixed?.[mode]?.median, line = costLine?.rate;
@@ -479,6 +484,54 @@
       return { kind: 'wait3d', mode: m, usual, line, spread, recent: recentVal, heldHours: heldMs == null ? null : Math.floor(heldMs / 3600e3), vol: v };
     }
     return { kind: 'move', mode: m, usual, line, spread, recent: recentVal, heldHours: Math.floor(heldMs / 3600e3), atLeast: Boolean(sr.at_least), vol: v };
+  }
+  function underWater(poolRow, costLine, { mode, now = Date.now() } = {}) {
+    const m = mode ?? (poolRow?.here === 'unstaked' ? 'fee' : 'staked');
+    const col = poolRow?.fixed?.[m], usual = col?.median, recent = col?.recent, line = costLine?.rate;
+    if (![usual, line].every(Number.isFinite)) return { kind: 'none', mode: m };
+    const r = poolRow?.fixed?.run?.[m] ?? null;
+    const below = usual < line, recentBelow = Number.isFinite(recent) && recent < line;
+    const heldMs = r?.side === 'below' && Number.isFinite(r.since) ? Math.max(0, now - r.since) : null;
+    if (below && recentBelow && heldMs != null && heldMs >= UNDER.holdMs) {
+      return { kind: 'under', mode: m, usual, line, recent, heldHours: Math.floor(heldMs / 3600e3), atLeast: Boolean(r.at_least) };
+    }
+    const recovered = !below && Number.isFinite(recent) && recent >= line;
+    return { kind: recovered ? 'ok' : 'hold', mode: m, usual, line, recent: Number.isFinite(recent) ? recent : null };
+  }
+  function pickReenterPool(pc, { now = Date.now(), current = null } = {}) {
+    const all = (pc?.pools ?? []).filter(eligiblePool);
+    if (!all.length) return null;
+    const tracked = all.filter((p) => isTrackedChain(p.chain));
+    const list = tracked.length ? tracked : all;
+    const samePool = (a, b) => Boolean(a && b && (a.chain ?? 'base') === (b.chain ?? 'base') &&
+      (a.pool_address && b.pool_address ? a.pool_address.toLowerCase() === b.pool_address.toLowerCase() : a.label === b.label));
+    const lower = (x) => (x?.median == null ? -1 : Math.min(x.median, x.recent ?? x.median));
+    const line = pc?.cost_line?.rate;
+    let anyRearm = false;
+    const moves = [];
+    for (const p of list) {
+      for (const mode of ['staked', 'fee']) {
+        const v = putBackVerdict(p, pc?.cost_line, { side: 'below', mode, now });
+        if (Number.isFinite(v.usual) && Number.isFinite(line) && (v.usual - line) >= REENTER.rearmSpread && v.recent != null && v.recent >= line) {
+          anyRearm = true;
+        }
+        if (v.kind === 'move') moves.push({ p, mode, v, score: Math.min(v.usual, v.recent) });
+      }
+    }
+    if (moves.length) {
+      moves.sort((a, b) => b.score - a.score);
+      const best = moves[0];
+      const curMove = current?.pr ? moves.find((x) => samePool(x.p, current.pr) && x.mode === current.mode) : null;
+      const chosen = curMove && best.score - curMove.score < SWITCH_GAP ? curMove : best;
+      return { p: chosen.p, mode: chosen.mode, v: chosen.v, switched: Boolean(current?.pr && (!samePool(chosen.p, current.pr) || chosen.mode !== current.mode)), anyRearm };
+    }
+    if (current?.pr && eligiblePool(current.pr)) {
+      const v = putBackVerdict(current.pr, pc?.cost_line, { side: 'below', mode: current.mode, now });
+      return { p: current.pr, mode: current.mode, v, switched: false, anyRearm };
+    }
+    const top = list[0];
+    const mode = lower(top.fixed.fee) > lower(top.fixed.staked) ? 'fee' : 'staked';
+    return { p: top, mode, v: putBackVerdict(top, pc?.cost_line, { side: 'below', mode, now }), switched: Boolean(current?.pr && (!samePool(top, current.pr) || mode !== current.mode)), anyRearm };
   }
   /* putback:end */
   const monthsText = (m) => {
@@ -742,8 +795,22 @@
       const sub = ord ? ord.sub : q ? `1 ETH = ${ratio(at0 / q.usd)} ${q.symbol} · ETH 对 ${q.symbol} ${where}${all}` : `${where}${all}`;
       const act = el('div', 'lp-act');
       act.dataset.range = `${p.wallet}|${p.chain ?? 'base'}|${q ? `${q.low}-${q.high}` : `${p.low}-${p.high}`}`;
-      const a = !stale && !inside && !ord ? actOf(outVerdict(rows, s, p), p, at0, under, s.scope === 'total', liveCost) : null;
-      if (a) { act.textContent = a.text; act.classList.add(a.due ? 'lp-act-due' : 'lp-act-wait'); }
+      const v = !stale && !inside && !ord ? outVerdict(rows, s, p) : null;
+      const a = v ? actOf(v, p, at0, under, s.scope === 'total', liveCost) : null;
+      if (a) {
+        let txt = a.text;
+        if (a.due && under && !q && v.kind !== 'move' && v.kind !== 'plain') {
+          const own = s.scope !== 'total' ? [s] : rows.filter((r) => r.scope !== 'total' && (r.scope_label ?? r.scope) === p.wallet);
+          const ownPc = own.length === 1 ? own[0].pool_compare : null;
+          const ownRow = p.pool_address && ownPc ? ownPc.pools?.find((x) => (x.chain ?? 'base') === (p.chain ?? 'base') && x.pool_address?.toLowerCase() === p.pool_address.toLowerCase()) ?? null : null;
+          const alt = ownPc && (!ownRow || eligiblePool(ownRow)) ? pickReenterPool(ownPc, { current: ownRow ? { pr: ownRow, mode: v.mode } : null }) : null;
+          if (alt && alt.v.kind === 'move' && alt.switched) {
+            txt += `不过 ${alt.p.chain_label} ${alt.p.label} ${alt.mode === 'fee' ? '不质押' : '质押'} 已连续${alt.v.atLeast ? '超过 ' : ' '}${Math.floor(alt.v.heldHours / 24)} 天高过损耗线至少 80 个百分点（利差 ${Math.round(alt.v.spread * 100)} 个百分点），也可以撤出换过去按 ±3.5% 重挂。`;
+          }
+        }
+        act.textContent = txt;
+        act.classList.add(a.due ? 'lp-act-due' : 'lp-act-wait');
+      }
       row.append(head, track, el('div', 'lp-range-sub', sub), act);
       list.appendChild(row);
     }
@@ -789,6 +856,8 @@
     if (!s || staleHours(s)) return;
     const pc = s.pool_compare, line = pc?.cost_line?.rate;
     if (!Number.isFinite(line) || !pc.fixed_label) return;
+    const regular = mergeRanges(s.curve?.positions ?? []).filter((p) => !p.quote && !orderKind(p));
+    const regularIn = regular.filter((p) => placeOf(p, s.eth_usd).inside);
     const picked = decideRows(pc);
     for (const { p, mode } of picked) {
       // The same 平常 the out-of-range line and the phone alert judge by (putBackRates); the top pool's better column.
@@ -801,20 +870,22 @@
       box.append(n);
       const run = known ? runText(p.fixed.run?.[mode]) : '';
       if (run) box.append(el('p', 'lp-run', run));
+      if (p.here && eligiblePool(p) && regularIn.some((r) => (r.chain ?? 'base') === (p.chain ?? 'base') && r.pool_address?.toLowerCase() === p.pool_address?.toLowerCase())) {
+        const uw = underWater(p, pc.cost_line, { mode });
+        if (uw.kind === 'under') {
+          box.append(el('p', 'lp-act lp-act-wait', `已连续${uw.atLeast ? '超过 ' : ' '}${Math.floor(uw.heldHours / 24)} 天低于损耗线（近 24 小时 ${fmtRate(uw.recent)}），在区间内补贴跑不赢波动损耗，可考虑主动撤出先拿 ETH，或等跌出区间后先别重挂。`));
+        }
+      }
     }
     // Holding ETH in wallet with no regular WETH/USDC LP open: show the same re-entry status the phone alert uses.
-    const regular = mergeRanges(s.curve?.positions ?? []).filter((p) => !p.quote && !orderKind(p));
     const wallEth = s.eth_units_wallet ?? 0, P = s.eth_usd;
-    const topOk = (q) => q.fixed && !q.stale && !q.missing_hours && q.days >= 7;
-    const topPool = (pc.pools ?? []).find(topOk);
-    if (!regular.length && !emptied(s) && wallEth >= 0.05 && P > 0 && wallEth * P >= 100 && topPool) {
-      const lower = (x) => (x?.median == null ? -1 : Math.min(x.median, x.recent ?? x.median));
-      const mode = lower(topPool.fixed.fee) > lower(topPool.fixed.staked) ? 'fee' : 'staked';
-      const v = putBackVerdict(topPool, pc.cost_line, { side: 'below', mode });
+    const pick = !regular.length && !emptied(s) && wallEth >= 0.05 && P > 0 && wallEth * P >= 100 ? pickReenterPool(pc) : null;
+    if (pick) {
+      const topPool = pick.p, mode = pick.mode, v = pick.v;
       const [peAll, puAll] = poolOut(s.curve?.positions ?? [], (q) => q.pool ?? P);
       const rawCost = s.curve ? needed(s.curve.eth + peAll, s.curve.usd + puAll, s.invested_usd + s.earn_total_usd) : null;
       const liveCost = rawCost > 0 && rawCost <= 5 * P ? rawCost : null;
-      const poolNote = picked[0]?.p !== topPool ? `（按最高池子 ${topPool.chain_label} ${topPool.label} ${mode === 'fee' ? '不质押' : '质押'}）` : '';
+      const poolNote = picked[0]?.p !== topPool ? `（按 ${topPool.chain_label} ${topPool.label} ${mode === 'fee' ? '不质押' : '质押'}）` : '';
       if (v.kind === 'under' || v.kind === 'thin' || v.kind === 'wait3d') {
         box.append(el('p', 'lp-act lp-act-wait', `拿着约 ${fmtEth(wallEth)} ETH 等待中${poolNote}：${belowWaitText(v, P, liveCost, '')}`));
       } else if (v.kind === 'move') {

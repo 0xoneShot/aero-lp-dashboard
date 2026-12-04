@@ -7,7 +7,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { recentre } from '../lib/curve.mjs'
-import { putBackRates, putBackVerdict, breakEvenMonths, evaluate, orderKind, orderFill, ranges } from '../lib/alerts.mjs'
+import { putBackRates, putBackVerdict, breakEvenMonths, underWater, pickReenterPool, evaluate, orderKind, orderFill, ranges } from '../lib/alerts.mjs'
 
 const page = fs.readFileSync(new URL('../dashboard/index.html', import.meta.url), 'utf8')
 // The function `name` that the blocks marked `markers` define, built on their own (the blocks may use
@@ -48,10 +48,12 @@ test('the page\'s recentre is lib/curve.mjs recentre', () => {
   assert.equal(n, 2 * 8 * 200 + 3)
 })
 
-test('the page\'s putBackRates, breakEvenMonths and putBackVerdict are lib/alerts.mjs\'s', () => {
+test('the page\'s putBackRates, breakEvenMonths, putBackVerdict, underWater and pickReenterPool are lib/alerts.mjs\'s', () => {
   const mineRates = pageFn('putback', 'putBackRates')
   const mineVerdict = pageFn('putback', 'putBackVerdict')
   const mineMonths = pageFn('putback', 'breakEvenMonths')
+  const mineUnder = pageFn('putback', 'underWater')
+  const minePick = pageFn('putback', 'pickReenterPool')
   const rates = [undefined, null, Number.NaN, 0, 0.5, 1.2, 2.04]
   const rows = [null, undefined, {}, { fixed: null }, { fixed: {} }]
   const now = Date.UTC(2026, 11, 10, 12)
@@ -59,6 +61,7 @@ test('the page\'s putBackRates, breakEvenMonths and putBackVerdict are lib/alert
     for (const stopped of [undefined, false, true]) {
       for (const staked of rates) {
         for (const fee of rates) rows.push({ here, stopped, label: 'CL50', fixed: { staked: { median: staked, recent: 0.9 }, fee: { median: fee, recent: 1.3 },
+          run: { staked: { side: 'below', since: now - 80 * 3600e3, at_least: false }, fee: { side: 'below', since: now - 24 * 3600e3, at_least: false } },
           spread_run: { staked: { side: 'above', since: now - 80 * 3600e3, at_least: false }, fee: { side: 'above', since: now - 20 * 3600e3, at_least: false } } } })
       }
     }
@@ -66,14 +69,33 @@ test('the page\'s putBackRates, breakEvenMonths and putBackVerdict are lib/alert
   const lines = [null, undefined, {}, { rate: null }, { rate: Number.NaN }, { rate: 0.5, vol: 0.3 }, { rate: 1.2, vol: 0.45 }, { rate: 1.5, vol: 0.5 }]
   for (const row of rows) for (const line of lines) {
     assert.deepEqual(mineRates(row, line), putBackRates(row, line), JSON.stringify({ row, line }))
+    assert.deepEqual(mineUnder(row, line, { now }), underWater(row, line, { now }), JSON.stringify({ row, line }))
     for (const side of ['above', 'below']) {
       assert.deepEqual(mineVerdict(row, line, { side, now }), putBackVerdict(row, line, { side, now }), JSON.stringify({ row, line, side }))
     }
   }
-  const rand = rng(20261203)
+  const rand = rng(20261203), pick = (xs) => xs[Math.floor(rand() * xs.length)]
   for (let k = 0; k < 500; k++) {
     const u = rand() * 5, l = rand() * 4, v = k % 10 === 0 ? null : rand() * 1.2, ep = 500 + rand() * 3000, cp = k % 15 === 0 ? null : 500 + rand() * 4000
     assert.equal(mineMonths(u, l, v, ep, cp), breakEvenMonths(u, l, v, ep, cp), JSON.stringify({ u, l, v, ep, cp }))
+  }
+  for (let k = 0; k < 300; k++) {
+    const line = pick([null, { rate: 1.4, vol: 0.5 }, { rate: 1.8, vol: 0.6 }])
+    const mk = (chain, label, addr) => ({
+      chain, label, pool_address: addr, days: pick([3, 7, 10]), missing_hours: pick([0, 0, 0, 2]), stale: pick([false, false, false, true]),
+      fixed: {
+        staked: { median: pick([null, 1.2, 2.0, 2.4, 2.9]), recent: pick([null, 1.2, 1.9, 2.5, 2.8]) },
+        fee: { median: pick([null, 0.8, 2.5]), recent: pick([null, 0.8, 2.4]) },
+        spread_run: {
+          staked: pick([null, { side: 'below', since: now - 90 * 3600e3, at_least: false }, { side: 'above', since: now - 24 * 3600e3, at_least: false }, { side: 'above', since: now - 96 * 3600e3, at_least: false }]),
+          fee: pick([null, { side: 'above', since: now - 80 * 3600e3, at_least: true }]),
+        },
+      },
+    })
+    const pools = [mk('arb', 'CL100', '0xa1'), mk('eth', 'CL50', '0xe1'), mk('base', 'CL100', '0xb1')].slice(0, pick([0, 1, 2, 3]))
+    const pc = { cost_line: line, pools }
+    const cur = pools.length && rand() < 0.6 ? { pr: pick(pools), mode: pick(['staked', 'fee']) } : null
+    assert.deepEqual(minePick(pc, { now, current: cur }), pickReenterPool(pc, { now, current: cur }), JSON.stringify({ pc, cur }))
   }
 })
 

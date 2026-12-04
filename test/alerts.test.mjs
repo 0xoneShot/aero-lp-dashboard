@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { evaluate, withLivePrices, costLinks, costSource, costSources, costSourcesFor, putBackRates, putBackVerdict, breakEvenMonths, ranges, STALE_MS, OUT_MS, REENTER } from '../lib/alerts.mjs'
+import { evaluate, withLivePrices, costLinks, costSource, costSources, costSourcesFor, putBackRates, putBackVerdict, breakEvenMonths, underWater, pickReenterPool, ranges, STALE_MS, OUT_MS, REENTER, UNDER } from '../lib/alerts.mjs'
 import { recentre, splitShare } from '../lib/curve.mjs'
 
 // One wallet with two positions of the same range, as the summary publishes them.
@@ -1273,3 +1273,168 @@ test('reenter alert: linked added wallet uses its combined view cost price and o
   const msgLost = lost.messages.find((m) => m.kind === 'reenter')
   assert.ok(msgLost && !msgLost.message.includes('按成本价'), msgLost?.message)
 })
+
+test('cost alert: 40%/60% staged split with reserve ETH in wallet still fires when ETH passes cost price (in range or above), while gas dust does not', () => {
+  // 40% LP in [1500, 1650] + 60% reserve ETH (10 ETH) in wallet, cost price $2,300.
+  const staged = (P, extra = {}) => {
+    const in_range = P >= 1500 && P < 1650
+    const side = in_range ? 'in' : P < 1575 ? 'below' : 'above'
+    return {
+      scope: 'a', scope_label: 'A', eth_usd: P, range_state: side, now_cost_eth_price: 2300,
+      value_usd: 10 * P + 10000, eth_units_wallet: 10, eth_units_now: in_range ? 13 : side === 'above' ? 10 : 16,
+      curve: { eth: 10, usd: 0, positions: [{ low: 1500, high: 1650, pool: P, in_range }] }, ...extra,
+    }
+  }
+  let prev = evaluate([staged(1550), total], null).state
+  assert.equal(prev['a:cost'], 'below')
+  const step = (r, opts) => { const e = evaluate([r, total], prev, opts); prev = e.state; return e.messages }
+  // LP goes above [1500, 1650] (turns all USDC), wallet still holds 10 ETH -> cost stays armed and fires at $2,310!
+  assert.deepEqual(step(staged(1700)).map((m) => m.kind), ['above'])
+  assert.equal(prev['a:cost'], 'below')
+  const hit = step(staged(2310))
+  assert.deepEqual(hit.map((m) => [m.key, m.kind]), [['a:cost', 'cost']])
+  assert.equal(hit[0].message, 'ETH $2,310.00，不低于成本价 $2,300.00。现在把池子撤出、连同钱包里约 10 ETH 一起卖掉，本金不亏、利息全拿。')
+  assert.equal(prev['a:cost'], 'above')
+  // Re-arm band (-2%): $2,280 stays 'above'; $2,200 drops back to 'below'; $2,320 fires again while IN a new range!
+  assert.deepEqual(step(staged(2280)), [])
+  assert.deepEqual(step(staged(2200)), [])
+  assert.equal(prev['a:cost'], 'below')
+  const inRangeHit = step(staged(2320, { range_state: 'in', curve: { eth: 10, usd: 0, positions: [{ low: 2100, high: 2500, pool: 2320, in_range: true }] } }))
+  assert.ok(inRangeHit.some((m) => m.kind === 'cost' && m.message.includes('现在把池子撤出、连同钱包里约 10 ETH 一起卖掉')), JSON.stringify(inRangeHit))
+
+  // Gas dust alongside a 100% LP (0.08 ETH = $184 < 10% of $25,000 NAV): does NOT arm cost when in range or above.
+  const gasOnly = (P) => {
+    const in_range = P >= 1500 && P < 1650
+    const side = in_range ? 'in' : P < 1575 ? 'below' : 'above'
+    return {
+      scope: 'a', scope_label: 'A', eth_usd: P, range_state: side, now_cost_eth_price: 2300,
+      value_usd: 25000, eth_units_wallet: 0.08, eth_units_now: in_range ? 8 : 0.08,
+      curve: { eth: 0.08, usd: 0, positions: [{ low: 1500, high: 1650, pool: P, in_range }] },
+    }
+  }
+  const g0 = evaluate([gasOnly(1550), total], null)
+  assert.equal(g0.state['a:cost'], 'na')
+  const g1 = evaluate([gasOnly(2350), total], g0.state)
+  assert.deepEqual(g1.messages.filter((m) => m.kind === 'cost'), [])
+  assert.equal(g1.state['a:cost'], 'na')
+})
+
+test('under alert: in-range pool below loss line for >= 3 days with recent < line warns gently once, with recovery hysteresis and outage hold', () => {
+  const H = 3600e3, t0 = Date.UTC(2026, 11, 1)
+  const poolAddr = '0x00000000000000000000000000000000000000e1'
+  const mk = ({ P = 1550, usual = 3.6, recent = 3.5, line = 3.8, runSide = 'below', runSince = t0, atLeast = false, stale = false, days = 7, cost = 2500 } = {}) => ({
+    scope: 'a', scope_label: 'A', eth_usd: P, range_state: P >= 1500 && P < 1650 ? 'in' : 'below', now_cost_eth_price: cost,
+    curve: { eth: 0, usd: 0, positions: [{ low: 1500, high: 1650, pool: P, in_range: P >= 1500 && P < 1650, chain: 'eth', pool_address: poolAddr }] },
+    pool_compare: {
+      fixed_label: '±3.5%', cost_line: { days: 7, vol: 0.72, rate: line },
+      pools: [{
+        chain: 'eth', chain_label: '以太坊', label: 'CL50', pool_address: poolAddr, here: 'staked', days, missing_hours: 0, stale,
+        fixed: {
+          staked: { median: usual, recent }, fee: { median: 0.8, recent: 0.8 },
+          run: { staked: { side: runSide, since: runSince, at_least: atLeast }, fee: { side: 'below', since: t0, at_least: true } },
+        },
+      }],
+    },
+  })
+  // First run records silently.
+  let prev = evaluate([mk(), total], null, { now: t0 + 10 * H }).state
+  const step = (o, h, opts) => { const e = evaluate([mk(o), total], prev, { now: t0 + h * H, ...opts }); prev = e.state; return e.messages }
+
+  // Held < 72h (48h): quiet.
+  assert.deepEqual(step({}, 48), [])
+  assert.equal(prev['a:under'], 'none')
+  // Held 75h, but recent 24h already recovered above line (3.9 >= 3.8): quiet.
+  assert.deepEqual(step({ recent: 3.9 }, 75), [])
+  assert.equal(prev['a:under'], 'none')
+  // Held 75h and recent < line, but lastGood outage: held back, quiet.
+  assert.deepEqual(step({ recent: 3.5 }, 75, { lastGood: true }), [])
+  assert.equal(prev['a:under'], 'none')
+  // Held 75h and recent < line on fresh run: fires gentle warning ONCE!
+  const hit = step({ recent: 3.5 }, 75)
+  assert.deepEqual(hit.map((m) => [m.key, m.kind, m.priority]), [['a:under', 'under', 3]])
+  assert.equal(hit[0].title, 'A：以太坊 CL50 质押已连续 3 天低于损耗线')
+  assert.ok(hit[0].message.includes('平常 360%') && hit[0].message.includes('低于损耗线 380%') && hit[0].message.includes('近 24 小时 350%'), hit[0].message)
+  assert.ok(hit[0].message.includes('现在撤出的话 ETH 成本价约 $2,500。'), hit[0].message)
+  assert.equal(prev['a:under'], 'eth:CL50')
+
+  // Hysteresis: recent bounces to 3.9 while usual is still 3.7 (< 3.8) -> stays armed ('eth:CL50'), no re-fire if recent drops again!
+  assert.deepEqual(step({ usual: 3.7, recent: 3.9 }, 80), [])
+  assert.equal(prev['a:under'], 'eth:CL50')
+  assert.deepEqual(step({ usual: 3.6, recent: 3.4 }, 82), [])
+  // Stale data preserves 'eth:CL50'.
+  assert.deepEqual(step({ stale: true, usual: 4.5, recent: 4.5 }, 85), [])
+  assert.equal(prev['a:under'], 'eth:CL50')
+  // Both usual and recent recover >= line -> re-arms to 'none'.
+  assert.deepEqual(step({ usual: 4.0, recent: 4.1, runSide: 'above', runSince: t0 + 90 * H }, 95), [])
+  assert.equal(prev['a:under'], 'none')
+  // Drops back underwater for 3 full days later -> fires again.
+  const again = step({ usual: 3.5, recent: 3.4, runSide: 'below', runSince: t0 + 100 * H }, 175)
+  assert.deepEqual(again.map((m) => m.kind), ['under'])
+  // Falling out of range resets 'a:under' to 'none' (out24/reenter take over).
+  step({ P: 1450 }, 180)
+  assert.equal(prev['a:under'], 'none')
+})
+
+test('reenter alert: prefers tracked chains (Base/Ethereum) and alerts on cross-pool tracked opportunity with hysteresis', () => {
+  const H = 3600e3, t0 = Date.UTC(2026, 11, 1)
+  const ethAddr = '0x00000000000000000000000000000000000000e1'
+  const baseAddr = '0x00000000000000000000000000000000000000b1'
+  const arbAddr = '0x00000000000000000000000000000000000000a1'
+  const poolObj = (chain, label, addr, { u = 2.0, rec = u, heldH = 80, side = 'above', here = null, days = 7 } = {}) => ({
+    chain, chain_label: chain === 'eth' ? '以太坊' : chain === 'base' ? 'Base' : 'Arbitrum', label, pool_address: addr, invert: chain === 'eth',
+    here, days, missing_hours: 0, stale: false, stopped: false,
+    fixed: {
+      staked: { median: u, recent: rec }, fee: { median: 0.5, recent: 0.5 },
+      spread_run: { staked: { side, since: t0 + 200 * H - heldH * H, at_least: false }, fee: { side: 'below', since: t0, at_least: true } },
+    },
+  })
+
+  // 1. Wallet ETH waiting: Arbitrum is #1 and ready (+140pp), but tracked Base/ETH are eligible and NOT ready -> stays quiet in 'wait'!
+  const wRow = (pools) => ({
+    scope: 'a', scope_label: 'A', eth_usd: 1500, range_state: 'none', now_cost_eth_price: 2300, eth_units_wallet: 10, eth_units_now: 10,
+    curve: { eth: 10, usd: 0, positions: [] },
+    pool_compare: { fixed_label: '±3.5%', cost_line: { days: 7, vol: 0.5, rate: 1.8 }, pools },
+  })
+  const arbHot = [poolObj('arb', 'CL100', arbAddr, { u: 3.2 }), poolObj('eth', 'CL50', ethAddr, { u: 2.1, side: 'below' }), poolObj('base', 'CL100', baseAddr, { u: 2.0, side: 'below' })]
+  const wPrev = { 'a:cost': 'below', 'a:reenter': 'wait', update: 'ok' }
+  const skipArb = evaluate([wRow(arbHot), total], wPrev, { now: t0 + 200 * H })
+  assert.deepEqual([skipArb.messages, skipArb.state['a:reenter']], [[], 'wait'])
+  // Once tracked ETH CL50 clears +80pp for 3d, picks ETH CL50 over Arbitrum!
+  const ethReady = [poolObj('arb', 'CL100', arbAddr, { u: 3.2 }), poolObj('eth', 'CL50', ethAddr, { u: 2.7 }), poolObj('base', 'CL100', baseAddr, { u: 2.0, side: 'below' })]
+  const pickEth = evaluate([wRow(ethReady), total], wPrev, { now: t0 + 200 * H })
+  assert.deepEqual(pickEth.messages.map((m) => m.kind), ['reenter'])
+  assert.ok(pickEth.messages[0].message.includes('以太坊 CL50 质押') && !pickEth.messages[0].message.includes('Arbitrum'), pickEth.messages[0].message)
+
+  // 2. Out-below range on ETH CL50 (thin, not ready), while tracked Base CL100 clears +80pp for 3d -> alerts to switch to Base CL100!
+  const rBase = ticked({ chain: 'eth', invert: true, lower: 198550, upper: 198850, address: ethAddr, label: 'CL50', eth: 12, cost: 2800, here: 'staked' })(2200)
+  const withPools = (pools) => ({ ...rBase, pool_compare: { fixed_label: '±3.5%', cost_line: { days: 7, vol: 0.5, rate: 1.8 }, pools } })
+  const p0 = rBase.curve.positions[0], rKey = `a:eth:${p0.low}-${p0.high}`, outKey = `${rKey}:out`
+  const rPrev = { [rKey]: 'below', [outKey]: `${t0 + 100 * H}:sent`, 'a:cost': 'below', 'a:reenter': 'wait', update: 'ok' }
+  const cross = evaluate([withPools([poolObj('base', 'CL100', baseAddr, { u: 2.9 }), poolObj('eth', 'CL50', ethAddr, { u: 2.1, side: 'below', here: 'staked' })]), total], rPrev, { now: t0 + 200 * H })
+  assert.deepEqual(cross.messages.map((m) => [m.key, m.kind]), [['a:reenter', 'reenter']])
+  assert.equal(cross.messages[0].title, 'A 可以分批放回池子了（Base CL100）')
+  assert.ok(cross.messages[0].message.includes('原池子（以太坊 CL50 质押）暂未达标，但 Base CL100 质押') && cross.messages[0].message.includes('要撤出换到 Base CL100 质押 按现价挂 ±3.5% 区间的话'), cross.messages[0].message)
+  assert.equal(cross.state['a:reenter'], 'ready')
+
+  // Cross-pool hysteresis: Base CL100 dips to +55pp (2.35 vs 1.8 >= 40pp) while ETH CL50 is still +30pp -> stays 'ready', no duplicate when Base bounces back!
+  const dip = evaluate([withPools([poolObj('base', 'CL100', baseAddr, { u: 2.35, side: 'below' }), poolObj('eth', 'CL50', ethAddr, { u: 2.1, side: 'below', here: 'staked' })]), total], cross.state, { now: t0 + 201 * H })
+  assert.deepEqual([dip.messages, dip.state['a:reenter']], [[], 'ready'])
+  const bounce = evaluate([withPools([poolObj('base', 'CL100', baseAddr, { u: 2.9 }), poolObj('eth', 'CL50', ethAddr, { u: 2.1, side: 'below', here: 'staked' })]), total], dip.state, { now: t0 + 202 * H })
+  assert.deepEqual(bounce.messages, [])
+
+  // 3. When BOTH ETH CL50 (+95pp) and Base CL100 (+110pp, < 30pp gap) are ready -> stays on ETH CL50 (no unnecessary bridge)!
+  const stayPick = pickReenterPool(
+    { cost_line: { days: 7, vol: 0.5, rate: 1.8 }, pools: [poolObj('base', 'CL100', baseAddr, { u: 2.9 }), poolObj('eth', 'CL50', ethAddr, { u: 2.75, here: 'staked' })] },
+    { now: t0 + 200 * H, current: { pr: poolObj('eth', 'CL50', ethAddr, { u: 2.75, here: 'staked' }), mode: 'staked' } },
+  )
+  assert.equal(stayPick.p.chain, 'eth')
+  assert.equal(stayPick.switched, false)
+  // When Base CL100 beats ETH CL50 by >= 30pp (+150pp vs +95pp) -> switches to Base CL100!
+  const switchPick = pickReenterPool(
+    { cost_line: { days: 7, vol: 0.5, rate: 1.8 }, pools: [poolObj('base', 'CL100', baseAddr, { u: 3.3 }), poolObj('eth', 'CL50', ethAddr, { u: 2.75, here: 'staked' })] },
+    { now: t0 + 200 * H, current: { pr: poolObj('eth', 'CL50', ethAddr, { u: 2.75, here: 'staked' }), mode: 'staked' } },
+  )
+  assert.equal(switchPick.p.chain, 'base')
+  assert.equal(switchPick.switched, true)
+})
+
