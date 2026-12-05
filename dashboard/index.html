@@ -243,7 +243,7 @@
       <summary><span class="lp-sum"><span class="lp-fold-title">挂区间助手</span><span class="lp-fold-hint" id="helper-hint">实时上下沿 · 一键复制</span><span class="lp-chev" aria-hidden="true"></span></span></summary>
       <div class="lp-fold-body">
         <div class="lp-helper-bar">
-          <div class="lp-switch" role="group" aria-label="选择池子" id="helper-pool"></div>
+          <div class="lp-switch" role="group" aria-label="选择币对" id="helper-pool"></div>
         </div>
         <div class="lp-helper-bar">
           <div class="lp-switch" role="group" aria-label="区间宽度" id="helper-width"></div>
@@ -252,7 +252,7 @@
           <button type="button" class="lp-refresh" id="helper-reload">刷新现价</button>
         </div>
         <div class="lp-helper-now">
-          <span>当前池价 <b class="lp-helper-price" id="helper-now">—</b> <span class="lp-note" id="helper-unit"></span></span>
+          <span>当前市价 <b class="lp-helper-price" id="helper-now">—</b> <span class="lp-note" id="helper-unit"></span></span>
           <span class="lp-note" id="helper-meta"></span>
         </div>
         <div class="lp-helper-grid">
@@ -269,13 +269,14 @@
         <div class="lp-helper-swap">
           <label>计划投入 <input type="number" class="lp-helper-in" id="helper-eth" min="0" step="any" placeholder="ETH 数量"> ETH</label>
           <div class="lp-switch" role="group" aria-label="按当前 ETH 比例填入" id="helper-pct">
+            <button type="button" id="helper-pct-idle" data-pct="idle" hidden>空闲 ETH</button>
             <button type="button" data-pct="0.25">25%</button>
             <button type="button" data-pct="0.5">50%</button>
             <button type="button" data-pct="1">全部</button>
           </div>
         </div>
         <p class="lp-line" id="helper-plan"></p>
-        <p class="lp-note">直接复制上下沿粘进 Aero 的 Min / Max Price 输入框（不要拖快捷滑块），刻度已按池子 tickSpacing 对齐。</p>
+        <p class="lp-note">直接复制上下沿粘进 Aero 的 Min / Max Price 输入框（不要拖快捷滑块），Base / 以太坊等链通用，Aero 会自动对齐当前池子刻度。</p>
       </div>
     </details>
 
@@ -811,7 +812,8 @@
     outside.hidden = !outText;
     if (!ps.length) return;
     const now = s.eth_usd;
-    const lo0 = Math.min(now, ...ps.map((p) => p.low)), hi0 = Math.max(now, ...ps.map((p) => p.high));
+    const ats = ps.map((p) => placeOf(p, now).at0);
+    const lo0 = Math.min(now, ...ats, ...ps.map((p) => p.low)), hi0 = Math.max(now, ...ats, ...ps.map((p) => p.high));
     const pad = (hi0 - lo0) * 0.12 || now * 0.05, lo = lo0 - pad, hi = hi0 + pad;
     const at = (v) => `${(((v - lo) / (hi - lo)) * 100).toFixed(2)}%`;
     // On the combined view each row names its wallet, and a wallet without a position says so in its place.
@@ -1814,43 +1816,32 @@
     put('k-earn-mix', s ? `累计利息里 ${fmtNum(s.aero_earned, 2)} 个 AERO + 手续费 ${fmtUsd(s.fees_usd)}` : '');
   }
   /* helper:start */
-  const HELPER_POOLS = [
-    { id: 'eth-usdc', label: '以太坊 ETH/USDC', chain: 'eth', chainLabel: '以太坊', cl: 'CL50', spacing: 50, address: '0xd661623947ef2ead12d577b47021c167d163b0c5', invert: true, scale: 1e12, quote: 'USDC', kind: 'usd', defW: 12, defFlip: false },
-    { id: 'base-usdc', label: 'Base ETH/USDC', chain: 'base', chainLabel: 'Base', cl: 'CL50', spacing: 50, address: '0x4a7af46bc8abc00048c6c7920a1488daf568366c', invert: false, scale: 1e12, quote: 'USDC', kind: 'usd', defW: 12, defFlip: false },
-    { id: 'base-cbbtc', label: 'Base ETH/cbBTC', chain: 'base', chainLabel: 'Base', cl: 'CL10', spacing: 10, address: '0xbb5507daae822ba89c4da61bbfdf4b49a1666bac', invert: false, scale: 1e10, quote: 'cbBTC', kind: 'btc', defW: 5, defFlip: false },
-    { id: 'eth-wbtc', label: '以太坊 ETH/WBTC', chain: 'eth', chainLabel: '以太坊', cl: 'CL10', spacing: 10, address: '0x4650ff4fe74407859219c8eb9ce5cffc91c7988d', invert: true, scale: 1e10, quote: 'WBTC', kind: 'btc', defW: 5, defFlip: true },
+  const HELPER_PAIRS = [
+    { id: 'eth-usdc', label: 'ETH / USDC', quote: 'USDC', kind: 'usd', cl: 'CL50', spacing: 50, defW: 12, minP: 100, maxP: 100000, sources: [{ chain: 'base', address: '0xd0b53d9277642d899df5c87a3966a349a798f224', invert: false, scale: 1e12 }] },
+    { id: 'eth-btc', label: 'ETH / BTC', quote: 'BTC', kind: 'btc', cl: 'CL10', spacing: 10, defW: 5, minP: 0.005, maxP: 0.25, sources: [{ chain: 'base', address: '0xbb5507daae822ba89c4da61bbfdf4b49a1666bac', invert: false, scale: 1e10 }, { chain: 'eth', address: '0x4650ff4fe74407859219c8eb9ce5cffc91c7988d', invert: true, scale: 1e10 }] },
   ];
-  // Tick-aligned bounds for a ±halfPct range around a pool's raw slot0 price (token1_raw / token0_raw).
-  // `pool.invert`: token0 is the quote coin (Ethereum WETH/USDC, Ethereum WETH/WBTC), so higher raw tick = lower quote/ETH.
-  // `flip`: display quote-per-WETH when false (e.g. USDC / WETH, cbBTC / WETH), WETH-per-quote when true (e.g. WETH / WBTC).
-  function calcHelperRange(pool, rawPrice, halfPct, flip = false, ethIn = 0) {
-    if (!pool || !(rawPrice > 0) || !Number.isFinite(rawPrice) || !(halfPct > 0) || halfPct >= 95) return null;
-    const w = halfPct / 100, sp = pool.spacing, ln = Math.log(1.0001);
-    const P = pool.invert ? pool.scale / rawPrice : rawPrice * pool.scale; // quote per 1 WETH
-    if (!(P > 0) || !Number.isFinite(P)) return null;
-    let tLo, tHi;
-    if (!pool.invert) {
-      tLo = Math.round(Math.log((P * (1 - w)) / pool.scale) / ln / sp) * sp + 0;
-      tHi = Math.round(Math.log((P * (1 + w)) / pool.scale) / ln / sp) * sp + 0;
-    } else {
-      tLo = Math.round(Math.log(pool.scale / (P * (1 + w))) / ln / sp) * sp + 0;
-      tHi = Math.round(Math.log(pool.scale / (P * (1 - w))) / ln / sp) * sp + 0;
-    }
+  const migrateHelperId = (id) => (id === 'base-usdc' || id === 'eth-usdc' ? 'eth-usdc' : id === 'base-cbbtc' || id === 'eth-wbtc' || id === 'eth-btc' ? 'eth-btc' : null);
+  // Tick-aligned bounds for a ±halfPct range around quote-per-ETH price P, symmetric in whichever direction
+  // `flip` shows (`flip = false`: quote per ETH, e.g. USDC/ETH or BTC/ETH; `flip = true`: ETH per BTC).
+  function calcHelperRange(pair, P, halfPct, flip = false, ethIn = 0) {
+    if (!pair || !(P > 0) || !Number.isFinite(P) || !(halfPct > 0) || halfPct >= 95) return null;
+    const w = halfPct / 100, scale = pair.sources[0].scale, sp = pair.spacing, ln = Math.log(1.0001);
+    const targetPLo = flip ? P / (1 + w) : P * (1 - w);
+    const targetPHi = flip ? P / (1 - w) : P * (1 + w);
+    let tLo = Math.round(Math.log(targetPLo / scale) / ln / sp) * sp + 0;
+    let tHi = Math.round(Math.log(targetPHi / scale) / ln / sp) * sp + 0;
     if (tLo >= tHi) {
-      const base = Math.floor(Math.log(rawPrice) / ln / sp) * sp + 0;
+      const base = Math.floor(Math.log(P / scale) / ln / sp) * sp + 0;
       tLo = base; tHi = base + sp;
     }
-    const pLo = pool.invert ? pool.scale / 1.0001 ** tHi : pool.scale * 1.0001 ** tLo;
-    const pHi = pool.invert ? pool.scale / 1.0001 ** tLo : pool.scale * 1.0001 ** tHi;
+    const pLo = scale * 1.0001 ** tLo, pHi = scale * 1.0001 ** tHi;
     const ethShare = P <= pLo ? 1 : P >= pHi ? 0 : (() => {
       const e = 1 / Math.sqrt(P) - 1 / Math.sqrt(pHi), u = Math.sqrt(P) - Math.sqrt(pLo);
       return (e * P) / (e * P + u);
     })();
-    const dispNow = flip ? 1 / P : P;
-    const dispLo = flip ? 1 / pHi : pLo;
-    const dispHi = flip ? 1 / pLo : pHi;
+    const dispNow = flip ? 1 / P : P, dispLo = flip ? 1 / pHi : pLo, dispHi = flip ? 1 / pLo : pHi;
     const pctLo = (dispLo / dispNow - 1) * 100, pctHi = (dispHi / dispNow - 1) * 100;
-    const unit = flip ? `WETH / ${pool.quote}` : `${pool.quote} / WETH`;
+    const unit = flip ? `ETH / ${pair.quote}` : `${pair.quote} / ETH`;
     const swap = ethIn > 0 ? { keepEth: ethIn * ethShare, swapEth: ethIn * (1 - ethShare), getQuote: ethIn * (1 - ethShare) * P } : null;
     return { tLo, tHi, P, pLo, pHi, ethShare, dispNow, dispLo, dispHi, pctLo, pctHi, unit, swap };
   }
@@ -1865,28 +1856,44 @@
 
   const HELPER_WIDTHS = [3.5, 5, 8, 10, 12];
   const HELPER_KEY = 'aero-helper';
-  let helperState = { poolId: 'base-cbbtc', widths: { usd: 12, btc: 5 }, flips: {} };
+  let helperState = { pairId: 'eth-btc', widths: { usd: 12, btc: 5 }, flips: {} };
   try {
     const saved = JSON.parse(localStorage.getItem(HELPER_KEY) ?? 'null');
     if (saved && typeof saved === 'object') {
-      if (HELPER_POOLS.some((p) => p.id === saved.poolId)) helperState.poolId = saved.poolId;
+      const pid = migrateHelperId(saved.pairId ?? saved.poolId);
+      if (pid) helperState.pairId = pid;
       if (saved.widths && typeof saved.widths === 'object') helperState.widths = { ...helperState.widths, ...saved.widths };
-      if (saved.flips && typeof saved.flips === 'object') helperState.flips = { ...saved.flips };
+      if (saved.flips && typeof saved.flips === 'object') {
+        if ('eth-btc' in saved.flips) helperState.flips['eth-btc'] = Boolean(saved.flips['eth-btc']);
+        else if (saved.poolId === 'eth-wbtc' && 'eth-wbtc' in saved.flips) helperState.flips['eth-btc'] = Boolean(saved.flips['eth-wbtc']);
+      }
     }
   } catch {}
   const saveHelper = () => { try { localStorage.setItem(HELPER_KEY, JSON.stringify(helperState)); } catch {} };
-  const helperPool = () => HELPER_POOLS.find((p) => p.id === helperState.poolId) ?? HELPER_POOLS[0];
-  const helperFlip = (p) => (p.id in helperState.flips ? Boolean(helperState.flips[p.id]) : p.defFlip);
+  const helperPool = () => HELPER_PAIRS.find((p) => p.id === helperState.pairId) ?? HELPER_PAIRS[0];
+  const helperFlip = (p) => (p.kind === 'btc' ? Boolean(helperState.flips[p.id]) : false);
   const helperWidth = (p) => { const w = Number(helperState.widths[p.kind]); return w > 0 && w < 95 ? w : p.defW; };
-  const helperQuotes = {}; // poolId -> { raw, at, err }
-  let helperBusy = null, helperLastBounds = { lo: '', hi: '' };
+  const helperQuotes = {}; // pairId -> { P, at, err }
+  let helperReq = 0, helperBusy = null, helperLastBounds = { lo: '', hi: '' };
+
+  const helperFromLive = (p) => {
+    if (!live) return null;
+    if (p.id === 'eth-usdc') return live.ref > p.minP && live.ref < p.maxP ? { P: live.ref, at: live.at } : null;
+    for (const src of p.sources) {
+      const q = live.pools?.[`${src.chain}:${src.address}`];
+      if (!q?.raw) continue;
+      const v = src.invert ? src.scale / q.raw : q.raw * src.scale;
+      if (v > p.minP && v < p.maxP && Number.isFinite(v)) return { P: v, at: live.at };
+    }
+    return null;
+  };
 
   function buildHelperControls() {
     const pBox = $('helper-pool');
-    pBox.replaceChildren(...HELPER_POOLS.map((p) => {
+    pBox.replaceChildren(...HELPER_PAIRS.map((p) => {
       const b = document.createElement('button');
       b.type = 'button'; b.dataset.pool = p.id; b.textContent = p.label;
-      b.addEventListener('click', () => { helperState.poolId = p.id; saveHelper(); $('helper-custom').value = ''; drawHelper(); readHelperQuote(false); });
+      b.addEventListener('click', () => { helperState.pairId = p.id; saveHelper(); $('helper-custom').value = ''; drawHelper(); readHelperQuote(false); });
       return b;
     }));
     const wBox = $('helper-width');
@@ -1902,6 +1909,7 @@
     });
     $('helper-flip').addEventListener('click', () => {
       const p = helperPool();
+      if (p.kind !== 'btc') return;
       helperState.flips[p.id] = !helperFlip(p);
       saveHelper(); drawHelper();
     });
@@ -1910,8 +1918,10 @@
     for (const b of $('helper-pct').querySelectorAll('button[data-pct]')) {
       b.addEventListener('click', () => {
         const s = current();
-        const avail = s ? (s.eth_units_now > 0 ? s.eth_units_now : s.eth_units_wallet ?? 0) : 0;
-        if (avail > 0) { $('helper-eth').value = String(Math.round(avail * Number(b.dataset.pct) * 1e4) / 1e4); drawHelper(); }
+        const ethNow = s?.eth_units_now ?? 0, wallEth = s?.eth_units_wallet ?? 0;
+        const baseEth = ethNow >= 0.05 ? ethNow : (s?.value_usd > 0 && s?.eth_usd > 0 ? s.value_usd / s.eth_usd : 0);
+        const amt = b.dataset.pct === 'idle' ? wallEth : baseEth * Number(b.dataset.pct);
+        if (amt > 0) { $('helper-eth').value = String(Math.round(amt * 1e4) / 1e4); drawHelper(); }
       });
     }
     const wireCopy = (btnId, key) => $(btnId).addEventListener('click', async () => {
@@ -1937,28 +1947,40 @@
   async function readHelperQuote(force) {
     if (!$('helper').open) return;
     const p = helperPool();
-    const shared = live?.pools?.[`${p.chain}:${p.address}`];
-    if (!force && shared && Date.now() - live.at < 12000) {
-      helperQuotes[p.id] = { raw: shared.raw, at: live.at, err: false };
+    const maxAge = p.id === 'eth-usdc' ? 30000 : 12000;
+    const fromLive = helperFromLive(p);
+    if (!force && fromLive && Date.now() - fromLive.at < maxAge) {
+      if (p.kind === 'btc') helperQuotes[p.id] = { P: fromLive.P, at: fromLive.at, err: false };
       drawHelper();
       return;
     }
     const cur = helperQuotes[p.id];
     if (!force && cur && !cur.err && Date.now() - cur.at < 12000) return;
-    if (helperBusy === p.id) return;
+    if (!force && helperBusy === p.id) return;
+    const seq = ++helperReq;
     helperBusy = p.id;
     const btn = $('helper-reload');
     btn.disabled = true; btn.textContent = '读取中…';
     try {
-      const [hex] = await rpcBatch(p.chain, [{ jsonrpc: '2.0', id: 0, method: 'eth_call', params: [{ to: p.address, data: '0x3850c7bd' }, 'latest'] }]);
-      const x = Number(BigInt('0x' + hex.slice(2, 66))) / 2 ** 96;
-      const raw = x * x;
-      if (!(raw > 0) || !Number.isFinite(raw)) throw new Error('bad slot0');
-      helperQuotes[p.id] = { raw, at: Date.now(), err: false };
+      let P = null;
+      for (const src of p.sources) {
+        try {
+          const [hex] = await rpcBatch(src.chain, [{ jsonrpc: '2.0', id: 0, method: 'eth_call', params: [{ to: src.address, data: '0x3850c7bd' }, 'latest'] }]);
+          const x = Number(BigInt('0x' + hex.slice(2, 66))) / 2 ** 96;
+          const raw = x * x;
+          const v = src.invert ? src.scale / raw : raw * src.scale;
+          if (v > p.minP && v < p.maxP && Number.isFinite(v)) { P = v; break; }
+        } catch {}
+      }
+      if (!(P > 0)) throw new Error('no quote');
+      helperQuotes[p.id] = { P, at: Date.now(), err: false };
     } catch {
       helperQuotes[p.id] = { ...(helperQuotes[p.id] ?? {}), err: true };
     } finally {
-      helperBusy = null; btn.disabled = false; btn.textContent = '刷新现价';
+      if (seq === helperReq) {
+        helperBusy = null;
+        btn.disabled = false; btn.textContent = '刷新现价';
+      }
       drawHelper();
     }
   }
@@ -1967,15 +1989,34 @@
     const p = helperPool(), w = helperWidth(p), flip = helperFlip(p);
     for (const b of $('helper-pool').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.pool === p.id));
     for (const b of $('helper-width').querySelectorAll('button')) b.setAttribute('aria-pressed', String(Number(b.dataset.w) === w));
-    const q = helperQuotes[p.id];
-    const shared = live?.pools?.[`${p.chain}:${p.address}`];
-    const raw = (shared && (!q || live.at > (q.at ?? 0))) ? shared.raw : q?.raw;
-    const shortAddr = `${p.address.slice(0, 6)}…${p.address.slice(-4)}`;
-    $('helper-meta').textContent = `${p.chainLabel} · ${p.cl} · ${shortAddr}${q?.err && !raw ? ' · 读取失败，点刷新重试' : ''}`;
+    const customEl = $('helper-custom');
+    if (document.activeElement !== customEl) customEl.value = HELPER_WIDTHS.includes(w) ? '' : String(w);
+    const flipBtn = $('helper-flip');
+    flipBtn.hidden = p.kind !== 'btc';
+    flipBtn.textContent = flip ? '切换为 BTC / ETH' : '切换为 ETH / BTC';
+
+    const s = current();
+    const ethNow = s?.eth_units_now ?? 0, wallEth = s?.eth_units_wallet ?? 0;
+    $('helper-pct-idle').hidden = !(wallEth >= 0.05 && ethNow - wallEth >= 0.05);
+
+    const q = helperQuotes[p.id], lp = helperFromLive(p);
+    let P = null, snapFallback = false;
+    if (lp && (!q || lp.at >= (q.at ?? 0))) P = lp.P;
+    else if (q?.P > p.minP && q.P < p.maxP) P = q.P;
+    else if (p.id === 'eth-usdc' && s?.eth_usd > p.minP && s.eth_usd < p.maxP) { P = s.eth_usd; snapFallback = true; }
+
+    const ethUsd = (live?.ref > 0 ? live.ref : s?.eth_usd) ?? 0;
+    if (p.kind === 'usd') {
+      $('helper-meta').textContent = `Base / 以太坊通用 · ${p.cl} 刻度${snapFallback ? ' · 暂按上次更新价' : ''}${q?.err && !P ? ' · 读取失败，点刷新重试' : ''}`;
+    } else {
+      const btcUsd = ethUsd > 0 && P > 0 ? ethUsd / P : null;
+      $('helper-meta').textContent = `${btcUsd ? `BTC ≈ ${fmtUsd(btcUsd)} · ` : ''}cbBTC / WBTC 通用 · ${p.cl} 刻度${q?.err && !P ? ' · 读取失败，点刷新重试' : ''}`;
+    }
+
     const ethIn = Math.max(0, Number($('helper-eth').value) || 0);
-    const r = raw ? calcHelperRange(p, raw, w, flip, ethIn) : null;
+    const r = P ? calcHelperRange(p, P, w, flip, ethIn) : null;
     if (!r) {
-      $('helper-now').textContent = '—'; $('helper-unit').textContent = flip ? `WETH / ${p.quote}` : `${p.quote} / WETH`;
+      $('helper-now').textContent = '—'; $('helper-unit').textContent = flip ? `ETH / ${p.quote}` : `${p.quote} / ETH`;
       $('helper-lo').textContent = '—'; $('helper-hi').textContent = '—';
       $('helper-lo-lbl').textContent = '下沿（Min Price）'; $('helper-hi-lbl').textContent = '上沿（Max Price）';
       $('helper-ratio').textContent = ''; $('helper-plan').textContent = '';
@@ -1994,7 +2035,9 @@
     $('helper-ratio').textContent = `当前区间配比：WETH ${(r.ethShare * 100).toFixed(1)}% / ${p.quote} ${((1 - r.ethShare) * 100).toFixed(1)}%`;
     const plan = $('helper-plan');
     if (r.swap) {
-      const qStr = p.kind === 'usd' ? `$${fmtNum(r.swap.getQuote, 0)} ${p.quote}` : `${r.swap.getQuote.toFixed(5)} ${p.quote}`;
+      const qStr = p.kind === 'usd'
+        ? `$${fmtNum(r.swap.getQuote, 0)} ${p.quote}`
+        : `${r.swap.getQuote.toFixed(5)} ${p.quote}${ethUsd > 0 ? `（约 ${fmtUsd(r.swap.swapEth * ethUsd)}）` : ''}`;
       plan.replaceChildren(
         '换 ', Object.assign(document.createElement('b'), { textContent: `${r.swap.swapEth.toFixed(4)} ETH` }),
         ' 成约 ', Object.assign(document.createElement('b'), { textContent: qStr }),

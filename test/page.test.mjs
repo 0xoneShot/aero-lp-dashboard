@@ -613,41 +613,43 @@ test('unpriced token notice is red while held and muted once cleared', () => {
   })
 })
 
-test('range helper aligns ticks, flips quote direction, and computes exact ETH/quote swap amounts', () => {
-  const { HELPER_POOLS, calcHelperRange, fmtHelperNum } = pageFn('helper', '({ HELPER_POOLS, calcHelperRange, fmtHelperNum })')
-  assert.equal(HELPER_POOLS.length, 4)
-  const sampleRaw = {
-    'eth-usdc': 1e12 / 2000,      // invert: true, P = 2000 USDC/WETH
-    'base-usdc': 2000 / 1e12,     // invert: false, P = 2000 USDC/WETH
-    'base-cbbtc': 0.03 / 1e10,    // invert: false, P = 0.03 cbBTC/WETH
-    'eth-wbtc': 1e10 / 0.03,      // invert: true, P = 0.03 WBTC/WETH
-  }
-  for (const p of HELPER_POOLS) {
-    const raw = sampleRaw[p.id]
+test('range helper simplifies to ETH/USDC and ETH/BTC, migrates legacy ids, keeps flipped bounds symmetric, and computes swap amounts', () => {
+  const { HELPER_PAIRS, migrateHelperId, calcHelperRange, fmtHelperNum } = pageFn('helper', '({ HELPER_PAIRS, migrateHelperId, calcHelperRange, fmtHelperNum })')
+  assert.deepEqual(HELPER_PAIRS.map((p) => p.id), ['eth-usdc', 'eth-btc'])
+  assert.equal(migrateHelperId('base-usdc'), 'eth-usdc')
+  assert.equal(migrateHelperId('eth-usdc'), 'eth-usdc')
+  assert.equal(migrateHelperId('base-cbbtc'), 'eth-btc')
+  assert.equal(migrateHelperId('eth-wbtc'), 'eth-btc')
+  assert.equal(migrateHelperId('eth-btc'), 'eth-btc')
+  assert.equal(migrateHelperId('unknown'), null)
+  const sampleP = { 'eth-usdc': 2000, 'eth-btc': 0.03 }
+  for (const p of HELPER_PAIRS) {
+    const P = sampleP[p.id]
     for (const w of [3.5, 5, 10, 12]) {
-      const a = calcHelperRange(p, raw, w, false, 10)
-      const b = calcHelperRange(p, raw, w, true, 10)
-      assert.ok(a && b, `${p.id} ±${w}%`)
-      assert.ok(a.tLo % p.spacing === 0 && a.tHi % p.spacing === 0)
-      assert.ok(a.tLo < a.tHi)
-      assert.ok(a.pLo < a.P && a.P < a.pHi)
-      assert.ok(a.dispLo < a.dispNow && a.dispNow < a.dispHi)
-      assert.ok(b.dispLo < b.dispNow && b.dispNow < b.dispHi)
-      // Flipping direction keeps the exact same ticks and ETH/quote split, inverting prices.
-      assert.deepEqual([a.tLo, a.tHi], [b.tLo, b.tHi])
-      assert.ok(Math.abs(a.ethShare - b.ethShare) < 1e-12)
-      assert.ok(Math.abs(a.dispLo * b.dispHi - 1) < 1e-12)
-      assert.ok(Math.abs(a.dispHi * b.dispLo - 1) < 1e-12)
-      assert.ok(a.ethShare > 0.45 && a.ethShare < 0.55)
-      assert.ok(Math.abs(a.swap.keepEth + a.swap.swapEth - 10) < 1e-12)
-      assert.ok(Math.abs(a.swap.getQuote - a.swap.swapEth * a.P) < 1e-9)
-      assert.ok(!fmtHelperNum(a.dispLo, p.kind, false).includes(','))
-      assert.ok(!fmtHelperNum(b.dispLo, p.kind, true).includes('$'))
+      for (const flip of [false, true]) {
+        const r = calcHelperRange(p, P, w, flip, 10)
+        assert.ok(r, `${p.id} ±${w}% flip=${flip}`)
+        assert.ok(r.tLo % p.spacing === 0 && r.tHi % p.spacing === 0)
+        assert.ok(r.tLo < r.tHi)
+        assert.ok(r.pLo < r.P && r.P < r.pHi)
+        assert.ok(r.dispLo < r.dispNow && r.dispNow < r.dispHi)
+        // Bounds stay symmetric within half a tick spacing around ±w% even when flipped.
+        const stepPct = p.spacing * Math.log(1.0001) * 100
+        assert.ok(Math.abs(Math.abs(r.pctLo) - w) <= stepPct / 2 + 0.05, `${p.id} pctLo=${r.pctLo} for ±${w}%`)
+        assert.ok(Math.abs(r.pctHi - w) <= stepPct / 2 + 0.05, `${p.id} pctHi=${r.pctHi} for ±${w}%`)
+        assert.ok(Math.abs((flip ? 1 / P : P) - r.dispNow) < 1e-12)
+        assert.equal(r.unit, flip ? `ETH / ${p.quote}` : `${p.quote} / ETH`)
+        assert.ok(r.ethShare > 0.45 && r.ethShare < 0.55)
+        assert.ok(Math.abs(r.swap.keepEth + r.swap.swapEth - 10) < 1e-12)
+        assert.ok(Math.abs(r.swap.getQuote - r.swap.swapEth * r.P) < 1e-9)
+        assert.ok(!fmtHelperNum(r.dispLo, p.kind, flip).includes(','))
+        assert.ok(!fmtHelperNum(r.dispLo, p.kind, flip).includes('$'))
+      }
     }
     // Tiny width never collapses to tLo >= tHi.
-    const tiny = calcHelperRange(p, raw, 0.05, false, 0)
+    const tiny = calcHelperRange(p, P, 0.05, false, 0)
     assert.ok(tiny && tiny.tLo < tiny.tHi && tiny.swap === null)
   }
-  assert.equal(calcHelperRange(HELPER_POOLS[0], 0, 5), null)
-  assert.equal(calcHelperRange(HELPER_POOLS[0], 1e9, 100), null)
+  assert.equal(calcHelperRange(HELPER_PAIRS[0], 0, 5), null)
+  assert.equal(calcHelperRange(HELPER_PAIRS[0], 2000, 100), null)
 })
