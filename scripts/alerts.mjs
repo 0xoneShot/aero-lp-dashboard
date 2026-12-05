@@ -34,9 +34,9 @@ async function slot0s(chain, pools) {
       const out = await r.json()
       if (!Array.isArray(out) || out.length !== calls.length || out.some((x) => x.error || typeof x.result !== 'string' || x.result.length < 130)) continue
       return out.sort((a, b) => a.id - b.id).map((x, i) => {
-        const w = x.result.slice(2), q = Number(BigInt('0x' + w.slice(0, 64))) / 2 ** 96
+        const w = x.result.slice(2), q = Number(BigInt('0x' + w.slice(0, 64))) / 2 ** 96, raw = q * q
         const scale = pools[i].scale ?? 1e12
-        return { price: pools[i].invert ? scale / (q * q) : q * q * scale, tick: Number(BigInt.asIntN(24, BigInt('0x' + w.slice(64, 128)))) }
+        return { raw, price: pools[i].invert ? scale / raw : raw * scale, tick: Number(BigInt.asIntN(24, BigInt('0x' + w.slice(64, 128)))) }
       })
     } catch {}
   }
@@ -47,9 +47,11 @@ async function lastSummaryLive() {
   if (!fs.existsSync(LAST)) return null
   const summary = JSON.parse(fs.readFileSync(LAST, 'utf8'))
   const ref = summary[0]?.eth_ref_pool, hourly = summary[0]?.eth_usd
+  const btcRef = summary[0]?.btc_ref_pool, hourlyBtc = summary[0]?.btc_usd
   // The reference pool is on Base; each position's pool on its own chain.
   const want = new Map(ref ? [[`base:${ref}`, { chain: 'base', address: ref, invert: false }]] : [])
   for (const p of summary.flatMap((r) => r.curve?.positions ?? [])) if (p.pool_address) want.set(`${p.chain ?? 'base'}:${p.pool_address}`, { chain: p.chain ?? 'base', address: p.pool_address, invert: Boolean(p.invert), scale: p.scale })
+  if (btcRef && hourlyBtc > 0 && !want.has(`base:${btcRef}`)) want.set(`base:${btcRef}`, { chain: 'base', address: btcRef, invert: false, scale: 1e10 * hourlyBtc })
   // Each sane quote counts on its own: one chain's RPCs being down leaves the other chain's alerts working
   // (lib/alerts.mjs holds the ranges whose pool had no quote).
   const live = {}
@@ -63,7 +65,10 @@ async function lastSummaryLive() {
     console.log('alerts: no live prices either')
     return { summary, live: false }
   }
-  return { summary: withLivePrices(summary, live, eth), live: true }
+  const bq = btcRef && live[`base:${btcRef}`]
+  const rawBtc = bq?.raw > 0 ? eth / (bq.raw * 1e10) : null
+  const btc = rawBtc && hourlyBtc > 0 && rawBtc > hourlyBtc / 2 && rawBtc < hourlyBtc * 2 ? rawBtc : null
+  return { summary: withLivePrices(summary, live, eth, btc), live: true }
 }
 
 async function send(m) {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { dollarsPerL, poolStats, samplePools, readPoolCache, SAMPLE_VERSION, blockFinder, ethVol, rangeLoss, lineRun } from '../lib/pools.mjs'
+import { dollarsPerL, poolQuote, dollarsPerLQuote, poolStats, samplePools, sampleBtcPools, readPoolCache, SAMPLE_VERSION, blockFinder, ethVol, ethBtcVol, rangeLoss, lineRun } from '../lib/pools.mjs'
 import { cstDay } from '../lib/time.mjs'
 import { usdCurve, amountsAtUsd } from '../lib/curve.mjs'
 import { evaluate } from '../lib/alerts.mjs'
@@ -367,5 +367,130 @@ test('lineRun sets the 平常 poolStats gives the table against the line, from i
   // it at the same midnight, while against loss line 2.3 (threshold 3.1) it stays below.
   assert.deepEqual(lineRun(s.allDays, 'staked', () => 2.0 + 0.8, nowTs), { side: 'above', since: T0 + 14 * 86400, atLeast: false })
   assert.equal(lineRun(s.allDays, 'staked', () => 2.3 + 0.8, nowTs).side, 'below')
+})
+
+test('poolQuote and dollarsPerLQuote match curve amounts for 8-decimal ETH/BTC pools in either token order', () => {
+  const B = '0xcbbtc'
+  for (const wethFirst of [true, false]) {
+    for (const [P, ratio, ethUsd, btcUsd] of [[0.03, 1.05 / 0.95, 2100, 70000], [0.028, 1.12, 2000, 72000], [0.04, 1.2, 2500, 62500]]) {
+      const raw = wethFirst ? P * 1e-10 : 1e10 / P
+      const sqrtP = BigInt(Math.round(Math.sqrt(raw) * Q96))
+      assert.ok(near(poolQuote(sqrtP, !wethFirst, 8), P, 1e-6))
+      const lowQ = P / Math.sqrt(ratio), highQ = P * Math.sqrt(ratio)
+      const tick = (q) => Math.log(wethFirst ? q * 1e-10 : 1e10 / q) / Math.log(1.0001)
+      const tl = wethFirst ? tick(lowQ) : tick(highQ), th = wethFirst ? tick(highQ) : tick(lowQ)
+      const x = {
+        token0: wethFirst ? W : B, token1: wethFirst ? B : W,
+        tickLower: tl, tickUpper: th, liquidity: 10n ** 16n, sqrtP, fees0: 0n, fees1: 0n,
+      }
+      const c = usdCurve(x, { eth: (a) => a === W, usd: () => false, coin: (a) => (a === B ? { symbol: 'cbBTC', decimals: 8, usd: btcUsd } : null) })
+      const [e, u] = amountsAtUsd(c, P * btcUsd)
+      const usd = e * ethUsd + u
+      const got = dollarsPerLQuote(P, ratio, ethUsd, btcUsd, 8) * 1e16
+      assert.ok(Math.abs(got - usd) / usd < 1e-6, `wethFirst=${wethFirst} P=${P}: ${got} vs ${usd}`)
+    }
+  }
+})
+
+function btcPool({ P = 0.03, ratio = 1.05 / 0.95, rewardApr = 0.4, feeApr = 0.2, hours = 24 * 5, wethFirst = true, eth = 2100, btc = 70000, staked = 9n * 10n ** 17n, liq = 10n ** 18n } = {}) {
+  const perL = dollarsPerLQuote(P, ratio, eth, btc, 8)
+  const rgPerSec = ((rewardApr * perL) / YEAR / 0.5) * 1e18
+  const feeUsdPerSec = (feeApr * perL) / YEAR
+  const raw = wethFirst ? P * 1e-10 : 1e10 / P
+  const sqrtP = BigInt(Math.round(Math.sqrt(raw) * Q96))
+  const samples = {}
+  for (let h = 0; h <= hours; h++) {
+    const t = T0 + h * HOUR, s = h * HOUR
+    const ethWei = BigInt(Math.round(((feeUsdPerSec / 2) * s) / eth * 1e18 * 2 ** 64)) * 2n ** 64n
+    const btcUnits = BigInt(Math.round(((feeUsdPerSec / 2) * s) / btc * 1e8 * 2 ** 64)) * 2n ** 64n
+    const rg = BigInt(Math.round(rgPerSec * s * 2 ** 64)) * 2n ** 64n
+    samples[t] = {
+      ts: t, block: h, sqrtP: sqrtP.toString(), liq: liq.toString(), staked: staked.toString(), aero: 0.5, eth, btc,
+      rg: rg.toString(), share: ((rg * staked) / Q128).toString(), unsettled: '0',
+      fg0: (wethFirst ? ethWei : btcUnits).toString(), fg1: (wethFirst ? btcUnits : ethWei).toString(),
+    }
+  }
+  return { chain: 'base', address: '0xbtcpool', wethFirst, tickSpacing: 10, quoteSymbol: 'cbBTC', quoteDecimals: 8, samples }
+}
+
+test('poolStats on ETH/BTC pools reads 8-decimal fees, dilution, quietHours and 24h recent', () => {
+  const nowTs = T0 + 5 * 86400 + 600, ratio = 1.05 / 0.95
+  for (const wethFirst of [true, false]) {
+    const e = btcPool({ wethFirst })
+    const s = poolStats(e, { ratio, nowTs })
+    assert.ok(near(s.staked.median, 0.4, 1e-5), `staked.median=${s.staked.median}`)
+    assert.ok(near(s.fee.median, 0.2, 1e-5), `fee.median=${s.fee.median}`)
+    assert.ok(near(s.recent.staked, 0.4, 1e-5) && near(s.recent.fee, 0.2, 1e-5))
+  }
+  const e = btcPool(), myUsd = 5e5, myL = myUsd / dollarsPerLQuote(0.03, ratio, 2100, 70000, 8)
+  const diluted = poolStats(e, { ratio, myUsd, nowTs })
+  assert.ok(near(diluted.staked.median, 0.4 * (9e17 / (9e17 + myL)), 1e-4))
+  assert.ok(near(diluted.fee.median, 0.2 * (1e18 / (1e18 + myL)), 1e-4))
+  const quiet = btcPool()
+  const ts = Object.keys(quiet.samples).map(Number).sort((a, b) => a - b), frozen = quiet.samples[ts.at(-5)]
+  for (const t of ts.slice(-4)) Object.assign(quiet.samples[t], { rg: frozen.rg, share: frozen.share })
+  assert.equal(poolStats(quiet, { ratio, nowTs }).quietHours, 4)
+})
+
+test('ethBtcVol measures ETH/BTC realised volatility, skips outlier jumps, and falls back to eth/btc', () => {
+  const t0 = 1_800_000_000, r = Math.log(0.0303 / 0.03)
+  for (const wethFirst of [true, false]) {
+    const samples = {}
+    for (let i = 0; i <= 7 * 24; i++) {
+      const P = i % 2 ? 0.0303 : 0.03, raw = wethFirst ? P * 1e-10 : 1e10 / P
+      samples[t0 + i * 3600] = { ts: t0 + i * 3600, sqrtP: BigInt(Math.round(Math.sqrt(raw) * Q96)).toString() }
+    }
+    const vol = ethBtcVol({ wethFirst, quoteDecimals: 8, samples }, { days: 7, nowTs: t0 + 7 * 86400 })
+    assert.ok(Math.abs(vol - Math.sqrt(r * r * 8760)) < 1e-5, `${wethFirst}: ${vol}`)
+  }
+  // Outlier jump (|lr| > 0.2) is skipped rather than exploding volatility; fallback eth/btc works without sqrtP.
+  const fb = {}
+  for (let i = 0; i <= 4 * 24; i++) fb[t0 + i * 3600] = { ts: t0 + i * 3600, eth: i === 20 ? 4000 : (i % 2 ? 2020 : 2000), btc: 70000 }
+  const fbVol = ethBtcVol({ wethFirst: true, quoteDecimals: 8, samples: fb }, { days: 7, nowTs: t0 + 4 * 86400 })
+  assert.ok(fbVol > 0 && fbVol < 1, `outlier should be skipped: ${fbVol}`)
+  // Under 2 days returns null.
+  assert.equal(ethBtcVol({ wethFirst: true, quoteDecimals: 8, samples: { [t0]: { ts: t0, eth: 2000, btc: 70000 }, [t0 + 86400]: { ts: t0 + 86400, eth: 2100, btc: 70000 } } }, { days: 7, nowTs: t0 + 86400 }), null)
+})
+
+test('sampleBtcPools discovers multi-token BTC pools across chains, records btc price, and writes cache atomically', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'btc-pools-')), file = path.join(dir, 'btc-pools.json')
+  const CBBTC = '0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf', WBTC = '0x0555e30da8f98308edb960aa94c0db47230d2b9c'
+  const P1 = '0x00000000000000000000000000000000000000b1', P2 = '0x00000000000000000000000000000000000000b2'
+  const headTs = T0 + 10 * HOUR
+  const fakeClient = {
+    getGasPrice: async () => 2n * 10n ** 9n,
+    readContract: async ({ functionName }) => { assert.equal(functionName, 'tickSpacings'); return [10, 50] },
+    multicall: async ({ contracts }) => {
+      const fn = contracts[0].functionName
+      if (fn === 'getPool') {
+        return contracts.map((c) => (c.args[1] === CBBTC && c.args[2] === 10 ? P1 : c.args[1] === WBTC && c.args[2] === 50 ? P2 : '0x0000000000000000000000000000000000000000'))
+      }
+      if (fn === 'gauge') return [
+        '0x00000000000000000000000000000000000000g1'.replace('g', 'a'), W, 10n ** 18n, 50_000_000n,
+        '0x00000000000000000000000000000000000000b9', WBTC, 2n * 10n ** 18n, 80_000_000n,
+      ]
+      if (fn === 'voter') return ['0x00000000000000000000000000000000000000cc', '0x00000000000000000000000000000000000000cc']
+      return [[123n * 2n ** 90n], 10n, 9n, 1n, 2n, 3n, 50n, 40n].map((result) => ({ status: 'success', result }))
+    },
+  }
+  const base = { key: 'base', weth: W, btc: [{ address: CBBTC, symbol: 'cbBTC', decimals: 8 }, { address: WBTC, symbol: 'WBTC', decimals: 8 }], compare: { factory: '0xf' } }
+  const arc = { key: 'arc', weth: W, usdc: U, gasToken: 'usd', compare: { factory: '0xf' } } // no btc array -> skipped cleanly
+  const blockAt = async (t) => ({ block: (t - T0) / 2, ts: t })
+  const pmap = async (xs, _n, f) => { for (const x of xs) await f(x) }
+  const { cache, errors } = await sampleBtcPools({
+    chains: [{ chain: base, client: fakeClient, head: 90000, headTs, blockAt }, { chain: arc, client: fakeClient, head: 90000, headTs, blockAt }],
+    priceAt: async () => ({ aero: 0.5, eth: 2100, btc: 70000 }),
+    file, maxNew: 3, pmap,
+  })
+  assert.deepEqual(errors, [])
+  assert.deepEqual(readPoolCache(file), JSON.parse(JSON.stringify(cache)))
+  assert.ok(!fs.existsSync(file + '.tmp'))
+  assert.deepEqual(Object.keys(cache.pools).sort(), [`base:${P1}`, `base:${P2}`])
+  assert.equal(cache.pools[`base:${P1}`].quoteSymbol, 'cbBTC')
+  assert.equal(cache.pools[`base:${P1}`].quoteDecimals, 8)
+  assert.equal(cache.pools[`base:${P1}`].wethFirst, true)
+  assert.equal(cache.pools[`base:${P1}`].samples[headTs].btc, 70000)
+  assert.equal(cache.pools[`base:${P2}`].quoteSymbol, 'WBTC')
+  assert.equal(cache.pools[`base:${P2}`].wethFirst, false)
 })
 

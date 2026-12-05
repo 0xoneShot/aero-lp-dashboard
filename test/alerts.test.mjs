@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { evaluate, withLivePrices, costLinks, costSource, costSources, costSourcesFor, putBackRates, putBackVerdict, breakEvenMonths, underWater, pickReenterPool, ranges, STALE_MS, OUT_MS, REENTER, UNDER } from '../lib/alerts.mjs'
+import { evaluate, withLivePrices, BTC_SWITCH, costLinks, costSource, costSources, costSourcesFor, putBackRates, putBackVerdict, breakEvenMonths, underWater, pickReenterPool, ranges, STALE_MS, OUT_MS, REENTER, UNDER } from '../lib/alerts.mjs'
 import { recentre, splitShare } from '../lib/curve.mjs'
 
 // One wallet with two positions of the same range, as the summary publishes them.
@@ -1444,5 +1444,142 @@ test('reenter alert: prefers tracked chains (Base/Ethereum) and alerts on cross-
   )
   assert.equal(switchPick.p.chain, 'base')
   assert.equal(switchPick.switched, true)
+})
+
+test('btc_switch alerts on >=15pp steady lead, obeys hysteresis, ignores missing BTC LP or incomplete scans, and suppresses on lastGood', () => {
+  assert.equal(BTC_SWITCH.gap, 0.15)
+  const mkBtc = ({ current = 0.25, eth = 0.45, arb = 0.20, p25 = 0.40, days = 10, payback = 1.2, stable = true, complete = true, here = true, withFrom = true, tracked = true } = {}) => {
+    const gap = eth - current, toPool = eth >= arb ? { chain: 'eth', chain_label: '以太坊', label: 'WBTC CL10', mode: 'fee', median: eth, recent: eth, p25, days, tracked }
+      : { chain: 'arb', chain_label: 'Arbitrum', label: 'cbBTC CL10', mode: 'staked', median: arb, recent: arb, p25, days, tracked: false }
+    const gNow = toPool.median - current
+    const steady = { to: toPool, here: false, gap: gNow, extra_day_usd: gNow > 0 ? 15 : 0, cost_usd: 10, payback_days: payback, stable }
+    return {
+      scope: 'a', scope_label: 'A', eth_usd: 2200, btc_usd: 70000, range_state: 'in', now_cost_eth_price: 2000,
+      curve: { positions: [{ low: 2000, high: 2400, pool: 2200, in_range: true, quote: { symbol: 'cbBTC', usd: 70000, low: 0.029, high: 0.032 } }] },
+      btc_pool_compare: {
+        complete,
+        pools: [
+          { chain: 'base', chain_label: 'Base', label: 'cbBTC CL10', staked: { median: current, recent: current }, fee: { median: 0.1, recent: 0.1 } },
+          { chain: 'eth', chain_label: '以太坊', label: 'WBTC CL10', staked: { median: 0.1, recent: 0.1 }, fee: { median: eth, recent: eth } },
+          { chain: 'arb', chain_label: 'Arbitrum', label: 'cbBTC CL10', staked: { median: arb, recent: arb }, fee: { median: 0.1, recent: 0.1 } },
+        ],
+        switch: {
+          current, current_recent: current,
+          from: withFrom ? [{ chain_label: 'Base', label: 'cbBTC CL10', mode: 'staked', rate: current }] : [],
+          stay: gNow < BTC_SWITCH.gap,
+          steady: stable && here ? steady : steady,
+        },
+      },
+    }
+  }
+  const seed = { 'a:btc_switch': 'none', update: 'ok' }
+  // First alert fires at 20pp lead (>= 15pp).
+  const first = evaluate([mkBtc({ current: 0.25, eth: 0.45 }), total], seed)
+  assert.deepEqual(first.messages.map((m) => [m.key, m.kind]), [['a:btc_switch', 'btc_switch']])
+  assert.ok(first.messages[0].title.includes('ETH/BTC：以太坊 WBTC CL10 不质押收益更高'))
+  assert.equal(first.state['a:btc_switch'], 'eth:WBTC CL10:fee')
+
+  // Hysteresis: dips to 10pp lead (>= 7.5pp) -> holds state; recovers to 20pp -> no duplicate alert!
+  const hold = evaluate([mkBtc({ current: 0.25, eth: 0.35 }), total], first.state)
+  assert.equal(hold.messages.length, 0)
+  assert.equal(hold.state['a:btc_switch'], 'eth:WBTC CL10:fee')
+  const rebound = evaluate([mkBtc({ current: 0.25, eth: 0.45 }), total], hold.state)
+  assert.equal(rebound.messages.length, 0)
+
+  // Lead collapses to 5pp (< 7.5pp) -> clears state; later 20pp lead alerts again.
+  const drop = evaluate([mkBtc({ current: 0.25, eth: 0.30 }), total], rebound.state)
+  assert.equal(drop.state['a:btc_switch'], 'none')
+  const again = evaluate([mkBtc({ current: 0.25, eth: 0.45 }), total], drop.state)
+  assert.equal(again.messages.length, 1)
+
+  // Suppressed when incomplete, lastGood, no BTC LP, unstable, or payback > 3d.
+  assert.deepEqual(evaluate([mkBtc({ complete: false }), total], seed).messages, [])
+  assert.deepEqual(evaluate([mkBtc(), total], seed, { lastGood: true }).messages, [])
+  const noPos = evaluate([mkBtc({ withFrom: false }), total], first.state)
+  assert.deepEqual([noPos.messages, noPos.state['a:btc_switch']], [[], 'none'])
+  assert.deepEqual(evaluate([mkBtc({ stable: false }), total], seed).messages, [])
+  assert.deepEqual(evaluate([mkBtc({ payback: 3.5 }), total], seed).messages, [])
+
+  // Untracked chain includes tracking reminder.
+  const untracked = evaluate([mkBtc({ current: 0.20, eth: 0.20, arb: 0.50, tracked: false }), total], seed)
+  assert.equal(untracked.messages.length, 1)
+  assert.match(untracked.messages[0].message, /只追踪 Base 和以太坊/)
+})
+
+test('btc_under alerts after 3 days below ETH/BTC loss line, re-arms cleanly, and respects outage guards', () => {
+  const H = 3600e3, t0 = Date.UTC(2026, 11, 1, 0)
+  const poolAddr = '0xbb5507daae822ba89c4da61bbfdf4b49a1666bac'
+  const mkRow = ({ usual, recent, line = 0.25, sinceOffset = -80, inRange = true, atLeast = false } = {}) => ({
+    scope: 'a', scope_label: 'A', eth_usd: 2100, btc_usd: 70000, range_state: inRange ? 'in' : 'below', now_cost_eth_price: 2000,
+    curve: {
+      positions: [{
+        chain: 'base', pool_address: poolAddr, low: 2000, high: 2400, pool: inRange ? 2100 : 1900, in_range: inRange,
+        quote: { symbol: 'cbBTC', usd: 70000, low: 0.0285, high: 0.034 },
+      }],
+    },
+    btc_pool_compare: {
+      cost_line: { days: 7, vol: 0.19, rate: line },
+      pools: [{
+        chain: 'base', chain_label: 'Base', label: 'cbBTC CL10', pool_address: poolAddr, here: 'staked',
+        days: 10, missing_hours: 0, stale: false,
+        fixed: {
+          staked: { median: usual, recent },
+          fee: { median: 0.05, recent: 0.05 },
+          run: { staked: { side: usual < line ? 'below' : 'above', since: t0 + sinceOffset * H, at_least: atLeast } },
+        },
+      }],
+    },
+  })
+  const seed = { 'a:btc_under': 'none', update: 'ok' }
+  // 2 days below -> silent.
+  const tooEarly = evaluate([mkRow({ usual: 0.15, recent: 0.12, sinceOffset: -48 }), total], seed, { now: t0 })
+  assert.deepEqual([tooEarly.messages, tooEarly.state['a:btc_under']], [[], 'none'])
+
+  // 3+ days below and recent still below -> fires btc_under alert.
+  const fired = evaluate([mkRow({ usual: 0.15, recent: 0.12, sinceOffset: -80 }), total], tooEarly.state, { now: t0 })
+  assert.deepEqual(fired.messages.map((m) => [m.key, m.kind]), [['a:btc_under', 'btc_under']])
+  assert.ok(fired.messages[0].title.includes('ETH/BTC：Base cbBTC CL10 质押已连续 3 天低于损耗线'))
+  assert.equal(fired.state['a:btc_under'], 'base:cbBTC CL10')
+
+  // Partial recovery (median recovered >= 0.25, recent still < 0.25) -> holds armed state without re-arming.
+  const partial = evaluate([mkRow({ usual: 0.28, recent: 0.20, sinceOffset: -80 }), total], fired.state, { now: t0 + H })
+  assert.deepEqual([partial.messages, partial.state['a:btc_under']], [[], 'base:cbBTC CL10'])
+
+  // Full recovery (both >= 0.25) -> clears armed state; leaving range -> clears armed state.
+  const recovered = evaluate([mkRow({ usual: 0.30, recent: 0.30 }), total], partial.state, { now: t0 + 2 * H })
+  assert.equal(recovered.state['a:btc_under'], 'none')
+  const leftRange = evaluate([mkRow({ usual: 0.15, recent: 0.12, inRange: false }), total], fired.state, { now: t0 + H })
+  assert.equal(leftRange.state['a:btc_under'], 'none')
+
+  // Suppressed under lastGood and noPrices outage guards.
+  assert.deepEqual(evaluate([mkRow({ usual: 0.15, recent: 0.12 }), total], seed, { now: t0, lastGood: true }).messages, [])
+  assert.deepEqual(evaluate([mkRow({ usual: 0.15, recent: 0.12 }), total], seed, { now: t0, noPrices: true }).messages, [])
+})
+
+test('withLivePrices handles optional 4th btc price and cost alerts mention BTC only when meaningful', () => {
+  const baseRow = {
+    scope: 'a', scope_label: 'A', eth_usd: 2000, btc_usd: 70000, invested_usd: 20000, earn_total_usd: 1000,
+    eth_units_now: 5, eth_units_wallet: 5, btc_units_now: 0.1, wallet_btc_usd: 7000,
+    range_state: 'none', now_cost_eth_price: 2200,
+    curve: { eth: 5, usd: 10000, btc: 0.1, btc_usd: 7000, positions: [] },
+  }
+  // When live BTC jumps +10% ($70k -> $77k), fixed BTC adds $700 so remaining ETH target drops ($11k - $700)/5 -> $2060.
+  const live = withLivePrices([baseRow, total], {}, 2000, 77000)
+  assert.equal(live[0].btc_usd, 77000)
+  assert.equal(live[0].wallet_btc_usd, 7700)
+  assert.equal(live[0].now_cost_eth_price, 2060)
+
+  // Cost alert mentions BTC when btc_units_now * btc_usd >= $100 and btc_units_now >= 0.001.
+  const prev = { 'a:cost': 'below', update: 'ok' }
+  const withBtc = evaluate([{ ...baseRow, eth_usd: 2200, now_cost_eth_price: 2000 }, total], prev)
+  assert.equal(withBtc.messages[0].kind, 'cost')
+  assert.ok(withBtc.messages[0].message.includes('BTC $70,000') && withBtc.messages[0].message.includes('连同手里的 BTC 一起卖掉'), withBtc.messages[0].message)
+  const splitBtc = evaluate([{ ...baseRow, eth_usd: 2200, now_cost_eth_price: 2000, range_state: 'in', curve: { ...baseRow.curve, positions: [{ low: 2000, high: 2400, pool: 2200, in_range: true }] } }, total], prev)
+  assert.ok(splitBtc.messages[0].message.includes('BTC $70,000') && splitBtc.messages[0].message.includes('和手里的 BTC 一起卖掉'), splitBtc.messages[0].message)
+
+  // Negligible BTC keeps existing ETH-only message copy.
+  const noBtc = evaluate([{ ...baseRow, btc_units_now: 0.0005, wallet_btc_usd: 35, eth_usd: 2200, now_cost_eth_price: 2000 }, total], prev)
+  assert.equal(noBtc.messages[0].kind, 'cost')
+  assert.ok(!noBtc.messages[0].message.includes('BTC'), noBtc.messages[0].message)
 })
 

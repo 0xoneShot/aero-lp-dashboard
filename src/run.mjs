@@ -13,15 +13,15 @@ import { usdCurve, amountsAtUsd, orderOf, openingDeposit } from '../lib/curve.mj
 import { hodlHeld, hodlEth } from '../lib/hodl.mjs'
 import { snapshot } from '../lib/snapshot.mjs'
 import { pricesAt, usdOf, savePrices } from '../lib/prices.mjs'
-import { samplePools, readPoolCache, blockFinder, poolStats, stayShare, ethVol, rangeLoss, lineRun } from '../lib/pools.mjs'
+import { samplePools, sampleBtcPools, readPoolCache, blockFinder, poolStats, stayShare, ethVol, ethBtcVol, rangeLoss, lineRun } from '../lib/pools.mjs'
 import { sampleStockPools, readStockCache, stockRows } from '../lib/stocks.mjs'
 import { switchTo } from '../lib/switch.mjs'
 import { overrideLookup, unmatchedOverrides } from '../lib/overrides.mjs'
-import { costSourcesFor, REENTER } from '../lib/alerts.mjs'
+import { costSourcesFor, REENTER, BTC_SWITCH } from '../lib/alerts.mjs'
 import { npmAbi, clPoolAbi, factoryAbi, erc20Abi, gaugeAbi, TOPIC } from '../lib/abi.mjs'
 import { tryRead } from '../lib/errors.mjs'
 import { PUBLIC_LOG } from '../lib/public.mjs'
-import { WALLETS, BASE_WALLETS, GROUPS, SCAN_FROM_BLOCK, START_DAY, TOKENS, ALL_TOKENS, CHAINS, COMPARE_CHAINS, WETH, ZERO, LABELS, GAUGE_IMPLS, OVERRIDES_FILE, PRICE, EXTRA_WALLETS, PAUSED_WALLETS } from '../lib/config.mjs'
+import { WALLETS, BASE_WALLETS, GROUPS, SCAN_FROM_BLOCK, START_DAY, TOKENS, ALL_TOKENS, CHAINS, COMPARE_CHAINS, WETH, ZERO, LABELS, GAUGE_IMPLS, OVERRIDES_FILE, PRICE, BTC_FEED, BTC_REF_POOL, EXTRA_WALLETS, PAUSED_WALLETS } from '../lib/config.mjs'
 import { daysBetween, cstDay, cstDayStartTs, prevDay, createTimeline } from '../lib/time.mjs'
 import { headOf } from '../lib/fresh.mjs'
 import { priceAtTick, priceFromSqrt, amountsForLiquidity } from '../lib/univ3.mjs'
@@ -42,6 +42,7 @@ const SNAP_CACHE = path.resolve('data/cache/snapshots.json')
 const CODE_CACHE = path.resolve('data/cache/code.json')
 const LINKS_CACHE = path.resolve('data/cache/cost-links.json')
 const POOLS_FILE = path.resolve('data/cache/pools.json')
+const BTC_POOLS_FILE = path.resolve('data/cache/btc-pools.json')
 const STOCKS_FILE = path.resolve('data/cache/stocks.json')
 const SNAP_VERSION = 'snap-v2' // bump whenever lib/snapshot.mjs changes what it reads
 // When src/update.mjs gives the run a time limit, the pool samples stop in time for it.
@@ -59,6 +60,8 @@ const symOf = (asset) => (asset === 'ETH' ? 'ETH' : ALL_TOKENS[asset]?.symbol ??
 // just held it" and for transfers between the chains.
 const hodlKey = (asset) => (asset === 'ETH' || asset === WETH ? 'ETH' : ALL_TOKENS[asset]?.canon ?? asset)
 const isAero = (asset) => ALL_TOKENS[asset]?.price === 'aero'
+const isBtc = (asset) => /^(cbBTC|WBTC)$/i.test(ALL_TOKENS[asset]?.symbol ?? '')
+const isBtcQuote = (sym) => /^(cbBTC|WBTC|kBTC|tBTC)$/i.test(sym ?? '')
 // ETH-like and six-decimal dollar tokens: the pairs whose positions follow the ETH curve. So does ETH
 // against a coin with its own dollar feed (cbBTC), the coin held at today's price as everything else is.
 const ethLike = (a) => ALL_TOKENS[a]?.price === 'eth' && ALL_TOKENS[a].decimals === 18
@@ -456,34 +459,54 @@ if (Object.keys(ext).length) {
 }
 for (const w of WALLETS) for (const b of blocks) snaps[w.key][b].escrow = escrowByAsset(ledger[w.key].escrow, b)
 
-// Hourly samples of every gauged WETH/USDC pool on the chains (lib/pools.mjs), for the page's pool
-// card. Only pool contracts are read. A chain that cannot be read keeps its earlier samples, and a
-// first run that cannot fill the window in its time budget leaves the rest to the next runs.
+// Hourly samples of every gauged WETH/USDC and WETH/BTC pool on the chains (lib/pools.mjs), for the
+// page's pool card. Only pool contracts are read. A chain that cannot be read keeps its earlier samples,
+// and a first run that cannot fill the window in its time budget leaves the rest to the next runs.
 // A fresh pass samples nothing: it compares the pools from the samples the last hourly pass kept.
 let poolCache = FRESH ? readPoolCache(POOLS_FILE) : null
-if (!FRESH) try {
+let btcPoolCache = FRESH ? readPoolCache(BTC_POOLS_FILE) : null
+if (!FRESH) {
   const atBase = async (t) => { const b = await timeline.blockBefore(t + 1); return { block: b, ts: tsOfBlock(b) } }
-  // The chains only compared are read to a little behind their latest block (their own time).
-  const others = await Promise.all(Object.values(COMPARE_CHAINS).map(async (c) => {
+  let chains = null
+  try {
+    // The chains only compared are read to a little behind their latest block (their own time).
+    const others = await Promise.all(Object.values(COMPARE_CHAINS).map(async (c) => {
+      try {
+        const cl = clientOf(c), h = Number(await cl.getBlockNumber()) - 20, ts = Number((await cl.getBlock({ blockNumber: BigInt(h) })).timestamp)
+        return { chain: c, client: cl, head: h, headTs: ts, blockAt: blockFinder(cl, h, ts, c.compare.blockSecs) }
+      } catch (err) { log(`pools: ${c.key} not reached (${(err.shortMessage ?? err.message).slice(0, 120)})`); return null }
+    }))
+    chains = [
+      { chain: CHAINS.base, client, head, headTs: tsOfBlock(head), blockAt: atBase },
+      ...Object.values(ext).map((x) => ({ chain: x.chain, client: x.client, head: x.head, headTs: x.headTs, blockAt: blockFinder(x.client, x.head, x.headTs, x.chain.compare.blockSecs) })),
+      ...others.filter(Boolean),
+    ].filter((x) => x.chain.compare)
+  } catch (err) {
+    log(`pools: not compared this run (${(err.shortMessage ?? err.message).slice(0, 200)})`)
+  }
+  if (chains) {
     try {
-      const cl = clientOf(c), h = Number(await cl.getBlockNumber()) - 20, ts = Number((await cl.getBlock({ blockNumber: BigInt(h) })).timestamp)
-      return { chain: c, client: cl, head: h, headTs: ts, blockAt: blockFinder(cl, h, ts, c.compare.blockSecs) }
-    } catch (err) { log(`pools: ${c.key} not reached (${(err.shortMessage ?? err.message).slice(0, 120)})`); return null }
-  }))
-  const chains = [
-    { chain: CHAINS.base, client, head, headTs: tsOfBlock(head), blockAt: atBase },
-    ...Object.values(ext).map((x) => ({ chain: x.chain, client: x.client, head: x.head, headTs: x.headTs, blockAt: blockFinder(x.client, x.head, x.headTs, x.chain.compare.blockSecs) })),
-    ...others.filter(Boolean),
-  ].filter((x) => x.chain.compare)
-  const r = await samplePools({
-    chains, file: POOLS_FILE, pmap, log, deadline: Math.min(Date.now() + 8 * 60e3, SOFT_END - 90e3),
-    // AERO and ETH in dollars at the hour, from Base's pools as every other price (xAERO counts as AERO).
-    priceAt: async (t) => { const p = await pricesAt((await atBase(t)).block); return { aero: p.aero, eth: p.eth } },
-  })
-  poolCache = r.cache
-  for (const m of r.errors) log(`pools: ${m.slice(0, 200)}`)
-} catch (err) {
-  log(`pools: not compared this run (${(err.shortMessage ?? err.message).slice(0, 200)})`)
+      const r = await samplePools({
+        chains, file: POOLS_FILE, pmap, log, deadline: Math.min(Date.now() + 8 * 60e3, SOFT_END - 90e3),
+        // AERO and ETH in dollars at the hour, from Base's pools as every other price (xAERO counts as AERO).
+        priceAt: async (t) => { const p = await pricesAt((await atBase(t)).block); return { aero: p.aero, eth: p.eth } },
+      })
+      poolCache = r.cache
+      for (const m of r.errors) log(`pools: ${m.slice(0, 200)}`)
+    } catch (err) {
+      log(`pools: not compared this run (${(err.shortMessage ?? err.message).slice(0, 200)})`)
+    }
+    try {
+      const r = await sampleBtcPools({
+        chains, file: BTC_POOLS_FILE, pmap, log, deadline: Math.min(Date.now() + 5 * 60e3, SOFT_END - 60e3),
+        priceAt: async (t) => { const p = await pricesAt((await atBase(t)).block); return { aero: p.aero, eth: p.eth, btc: p[BTC_FEED] ?? null } },
+      })
+      btcPoolCache = r.cache
+      for (const m of r.errors) log(`btc-pools: ${m.slice(0, 200)}`)
+    } catch (err) {
+      log(`btc-pools: not compared this run (${(err.shortMessage ?? err.message).slice(0, 200)})`)
+    }
+  }
 }
 // The stock/USDC pools, only listed beside those (lib/stocks.mjs). The reference prices of the hours are those
 // just read for the pools above, and a failure here costs nothing but the list.
@@ -733,17 +756,25 @@ const openingOf = (key, x) => openingDeposit(x, bookPositions(key), increasesFor
 // other token held at today's price. Concentrated positions follow their real curve: as ETH falls
 // they turn into ETH, below the range entirely. Used for the ETH cost and break-even prices.
 function ethCurve(keys) {
-  let fixedUsd = 0, ethUnits = 0
+  let fixedUsd = 0, ethUnits = 0, btcFixedUnits = 0, btcFixedUsd = 0
   const curves = []
   for (const k of keys) {
     const s = snaps[k][head]
     for (const [asset, raw] of Object.entries(s.balances)) {
       if (hodlKey(asset) === 'ETH') ethUnits += units(raw, 18)
-      else fixedUsd += valueOf(asset, raw, pNowCurve)
+      else {
+        const u = valueOf(asset, raw, pNowCurve)
+        fixedUsd += u
+        if (isBtc(asset)) { btcFixedUnits += units(raw, decOf(asset)); btcFixedUsd += u }
+      }
     }
     for (const [asset, raw] of s.escrow ?? []) {
       if (hodlKey(asset) === 'ETH') ethUnits += units(raw, 18)
-      else fixedUsd += valueOf(asset, raw, pNowCurve)
+      else {
+        const u = valueOf(asset, raw, pNowCurve)
+        fixedUsd += u
+        if (isBtc(asset)) { btcFixedUnits += units(raw, decOf(asset)); btcFixedUsd += u }
+      }
     }
     fixedUsd += units(s.positions.reduce((a, x) => a + x.pending, 0n) + s.deferred, 18) * (pNowCurve.aero ?? 0)
     for (const x of s.positions) {
@@ -755,8 +786,15 @@ function ethCurve(keys) {
         // removed but not burned holds nothing, and must not keep the scope looking "in a range".
         if (x.liquidity > 0n) curves.push({ ...c, key: k, address: x.pool, chain: x.chain ?? 'base', order: orderOf(openingOf(k, x), c) })
         ethUnits += c.extraEth; fixedUsd += c.extraUsd
+        if (c.quote && isBtcQuote(c.quote.symbol) && c.quote.usd > 0) {
+          btcFixedUnits += c.extraUsd / c.quote.usd
+          btcFixedUsd += c.extraUsd
+        }
       } else {
         fixedUsd += valueOf(x.token0, x.amount0 + x.fees0, pNowCurve) + valueOf(x.token1, x.amount1 + x.fees1, pNowCurve)
+        for (const [tok, raw] of [[x.token0, x.amount0 + x.fees0], [x.token1, x.amount1 + x.fees1]]) {
+          if (isBtc(tok)) { btcFixedUnits += units(raw, decOf(tok)); btcFixedUsd += valueOf(tok, raw, pNowCurve) }
+        }
       }
     }
   }
@@ -772,7 +810,7 @@ function ethCurve(keys) {
     for (let i = 0; i < 200; i++) { const mid = Math.sqrt(lo * hi); if (value(mid) < target) lo = mid; else hi = mid }
     return hi
   }
-  return { value, ethAt, solve, amounts, ethUnits, fixedUsd, curves, lowest: curves.length ? Math.min(...curves.map((c) => c.low)) : null }
+  return { value, ethAt, solve, amounts, ethUnits, fixedUsd, btcFixedUnits, btcFixedUsd, curves, lowest: curves.length ? Math.min(...curves.map((c) => c.low)) : null }
 }
 
 // ---------- datasets ----------
@@ -901,10 +939,20 @@ function ethPrices(keys, invested, interest, value) {
   const wallEth = keys.reduce((a, k) => a + ethHeld(snaps[k][head]), 0)
   // The rest of what the wallets hold themselves (outside any position, unclaimed reward or fee), at the prices the curve uses.
   const restHeld = (s) => [...Object.entries(s.balances), ...(s.escrow ?? [])].reduce((a, [t, raw]) => a + (hodlKey(t) === 'ETH' ? 0 : valueOf(t, raw, pNowCurve)), 0)
+  const btcHeld = (s) => [...Object.entries(s.balances), ...(s.escrow ?? [])].reduce((a, [t, raw]) => a + (isBtc(t) ? units(raw, decOf(t)) : 0), 0)
+  const btcUsdHeld = (s) => [...Object.entries(s.balances), ...(s.escrow ?? [])].reduce((a, [t, raw]) => a + (isBtc(t) ? valueOf(t, raw, pNowCurve) : 0), 0)
+  const wallBtc = keys.reduce((a, k) => a + btcHeld(snaps[k][head]), 0)
+  const wallBtcUsd = keys.reduce((a, k) => a + btcUsdHeld(snaps[k][head]), 0)
   const highest = Math.max(...c.curves.map((x) => x.high), -Infinity)
   // Withdrawing now pays each position out at its own pool's price, which can differ a little from
   // the reference price the rest is valued at.
   const [ethNow, restNow] = c.curves.reduce(([e, u], x) => { const [a, b] = c.amounts(x, x.pool); return [e + a, u + b] }, [c.ethUnits, c.fixedUsd])
+  const lpBtcNow = c.curves.reduce((a, x) => {
+    if (!(x.quote && isBtcQuote(x.quote.symbol) && x.quote.usd > 0)) return a
+    const [, u] = c.amounts(x, x.pool)
+    return a + u / x.quote.usd
+  }, 0)
+  const btcUnitsNow = c.btcFixedUnits + lpBtcNow
   const priceNow = (target) => (target <= restNow ? 0 : ethNow < 0.05 ? null : r2((target - restNow) / ethNow))
   const label = (k) => WALLETS.find((w) => w.key === k)?.label ?? k
   return {
@@ -915,11 +963,12 @@ function ethPrices(keys, invested, interest, value) {
     hold_cost_eth_price: holdCost == null ? null : r2(holdCost), hold_cost_gap_pct: gap(holdCost || null),
     hold_breakeven_eth_price: holdEven == null ? null : r2(holdEven), hold_breakeven_gap_pct: gap(holdEven || null),
     eth_units_now: r6(ethNow), eth_units_below: r6(eth), eth_units_wallet: r6(wallEth), wallet_rest_usd: r2(keys.reduce((a, k) => a + restHeld(snaps[k][head]), 0)), eth_units_positions_below: r6(Math.max(0, eth - wallEth)),
+    btc_units_now: r6(btcUnitsNow), btc_units_wallet: r6(wallBtc), wallet_btc_usd: r2(wallBtcUsd),
     range_low_min: c.lowest == null ? null : r2(c.lowest), range_high_max: Number.isFinite(highest) ? r2(highest) : null,
     rest_usd: r2(rest),
     now_cost_eth_price: priceNow(invested + interest), now_breakeven_eth_price: priceNow(invested), rest_now_usd: r2(restNow),
     curve: {
-      eth: c.ethUnits, usd: c.fixedUsd,
+      eth: c.ethUnits, usd: c.fixedUsd, btc: r6(c.btcFixedUnits), btc_usd: r2(c.btcFixedUsd),
       // chain: which chain's RPCs the page reads the pool from; invert: its slot0 price is dollars per ETH
       // inverted (USDC is token0 there). Against another coin, low, high and pool are dollars per ETH at the
       // coin's price now: scale turns the pool's raw price into them, quote gives the bounds in the coin.
@@ -1083,6 +1132,77 @@ function poolCompare(keys, myUsd) {
   }) }
 }
 
+// Cross-chain Aero V3 WETH/BTC pool comparison at fixed ±5% width (loss line from 7d ETH/BTC vol)
+// and at the wallets' actual WETH/BTC LP width for switch recommendations (BTC_SWITCH.gap).
+const BTC_COMPARE_RATIO = 1.05 / 0.95, BTC_COMPARE_LABEL = '±5%'
+const btcStatsTs = () => (FRESH && btcPoolCache?.gas?.base?.ts) || statsTs()
+function btcPoolCompare(keys, valueUsd) {
+  if (!btcPoolCache) return null
+  const live = keys.flatMap((k) => snaps[k][head].positions.filter((x) => x.liquidity > 0n).map((x) => ({ x, c: curveOf(x) })))
+    .filter((p) => p.c?.quote && isBtcQuote(p.c.quote.symbol))
+    .map((p) => { const [e, u] = amountsAtUsd(p.c, p.c.pool); return { ...p, usd: e * p.c.pool + u } }).sort((a, b) => b.usd - a.usd)
+  const btcHeldUsd = sum(live, (p) => p.usd)
+  const myUsd = live.length ? btcHeldUsd : Math.max(0, valueUsd)
+  const ratio = live.length ? live[0].c.high / live[0].c.low : BTC_COMPARE_RATIO
+  const inPool = new Map()
+  for (const { x, usd } of live) {
+    const k = `${x.chain ?? 'base'}:${lc(x.pool)}`, was = inPool.get(k) ?? { staked: 0, all: 0 }
+    inPool.set(k, { staked: was.staked + (x.staked ? usd : 0), all: was.all + usd })
+  }
+  const nowTs = tsOfBlock(head), asOf = btcStatsTs()
+  const rate = (x) => (x == null || !Number.isFinite(x) ? null : r6(x))
+  const volAt = new Map()
+  const volOf = (t) => {
+    if (!volAt.has(t)) {
+      const vols = Object.values(btcPoolCache.pools).map((e) => ethBtcVol(e, { days: 7, nowTs: t })).filter((v) => v != null)
+      volAt.set(t, vols.length ? vols.sort((a, b) => a - b)[vols.length >> 1] : null)
+    }
+    return volAt.get(t)
+  }
+  const lineAt = (t) => rangeLoss(volOf(t), BTC_COMPARE_RATIO)
+  const spreadLineAt = (t) => { const l = lineAt(t); return l == null ? null : l + REENTER.spread }
+  const run = (days, mode) => { const x = lineRun(days, mode, lineAt, asOf); return x && { side: x.side, since: x.since * 1000, at_least: x.atLeast } }
+  const spreadRun = (days, mode) => { const x = lineRun(days, mode, spreadLineAt, asOf); return x && { side: x.side, since: x.since * 1000, at_least: x.atLeast } }
+  const btcUsd = pNow[BTC_FEED] ?? pNow['feed:0xccadc697c55bbb68dc5bcdf8d3cbe83cdd4e071e'] ?? 0
+  const pools = Object.entries(btcPoolCache.pools).map(([k, e]) => {
+    const mine = inPool.get(k)
+    const opts = { myUsd: Math.max(0, myUsd), inStakedUsd: mine?.staked ?? 0, inPoolUsd: mine?.all ?? 0, nowTs: asOf }
+    const st = poolStats(e, { ratio, ...opts })
+    const f = perLScale(BTC_COMPARE_RATIO) / perLScale(ratio)
+    const fx = Math.abs(ratio - BTC_COMPARE_RATIO) < 1e-9 ? st : poolStats(e, { ratio: BTC_COMPARE_RATIO, ...opts, inStakedUsd: opts.inStakedUsd * f, inPoolUsd: opts.inPoolUsd * f })
+    const ch = CHAINS[e.chain] ?? COMPARE_CHAINS[e.chain]
+    const stopped = st.quietHours >= 3
+    const ageH = st.last ? Math.max(0, Math.floor((nowTs - st.last.ts) / 3600)) : null
+    const staked = (x) => ({ ...Object.fromEntries(Object.entries(x.staked).map(([f, v]) => [f, stopped ? null : rate(v)])), recent: stopped ? null : rate(x.recent.staked) })
+    const fee = (x) => ({ ...Object.fromEntries(Object.entries(x.fee).map(([f, v]) => [f, rate(v)])), recent: rate(x.recent.fee) })
+    return {
+      chain: e.chain, chain_label: ch?.label ?? e.chain, label: `${e.quoteSymbol} CL${e.tickSpacing}`, quote_symbol: e.quoteSymbol, tick_spacing: e.tickSpacing,
+      pool_address: e.address, invert: !e.wethFirst, here: mine ? (mine.staked > 0 ? 'staked' : 'unstaked') : null,
+      tvl_usd: r2(units(e.tvl.weth, 18) * pNow.eth + units(e.tvl.quote, e.quoteDecimals ?? 8) * btcUsd), staked_share: rate(st.last?.stakedShare), missing_hours: e.missing ?? null,
+      days: st.days, last_sample: st.last ? cstTime(st.last.ts) : null, age_h: ageH, stale: ageH == null || ageH > 3, stopped, in_range_72h: rate(stayShare(e, ratio, { nowTs: asOf })),
+      staked: staked(st), fee: fee(st),
+      fixed: { staked: staked(fx), fee: fee(fx), in_range_72h: rate(stayShare(e, BTC_COMPARE_RATIO, { nowTs: asOf })),
+        run: { staked: stopped ? null : run(fx.allDays, 'staked'), fee: run(fx.allDays, 'fee') },
+        spread_run: { staked: stopped ? null : spreadRun(fx.allDays, 'staked'), fee: spreadRun(fx.allDays, 'fee') } },
+      daily: st.daily.map((d) => ({ day: d.day, staked: rate(d.staked), fee: rate(d.fee) })),
+      weeks: st.weeks.filter((w) => w.hours >= 24).map((w) => ({ start: w.start, hours: w.hours, staked: rate(w.staked), fee: rate(w.fee), emitted_day: Math.round(w.emitted_day) })),
+    }
+  }).sort((a, b) => {
+    const best = (p) => Math.max(...[p.fixed.staked, p.fixed.fee].map((x) => (x.median == null ? -1 : Math.min(x.median, x.recent ?? x.median))))
+    return best(b) - best(a)
+  })
+  const complete = pools.length > 0 && pools.every((p) => p.missing_hours === 0 && !p.stale)
+  const vol = volOf(asOf)
+  const cost_line = vol == null ? null : { days: 7, vol: r6(vol), rate: r6(rangeLoss(vol, BTC_COMPARE_RATIO)) }
+  const judged = (x) => (x.median == null ? -1 : Math.min(x.median, x.recent ?? x.median))
+  const byOwn = [...pools].sort((a, b) => Math.max(judged(b.staked), judged(b.fee)) - Math.max(judged(a.staked), judged(a.fee)))
+  return { ratio: r6(ratio), width_pct: r6(Math.sqrt(ratio) - 1), default_width: !live.length, fixed_ratio: r6(BTC_COMPARE_RATIO), fixed_label: BTC_COMPARE_LABEL, cost_line, my_usd: r2(myUsd), complete, pools, switch: switchTo({
+    pools: byOwn, myUsd, gas: btcPoolCache.gas ?? poolCache?.gas ?? {}, ethUsd: pNow.eth, tracked: (c) => c in CHAINS, chainLabel: (c) => (CHAINS[c] ?? COMPARE_CHAINS[c])?.label ?? c,
+    positions: live.map(({ x, usd }) => ({ chain: x.chain ?? 'base', pool: lc(x.pool), staked: x.staked, usd })),
+    gap: BTC_SWITCH.gap,
+  }) }
+}
+
 // The stock pools to list for some wallets (lib/stocks.mjs), at the table's fixed width (Aero's ±3.5%)
 // and the same money as their pools above, with the top of those to read them against.
 function stockList(pc, myUsd) {
@@ -1113,6 +1233,7 @@ writeJson(LINKS_CACHE, costLinksFound)
 // Summary and attribution. Money figures come from the rounded daily rows, so the cards, the
 // charts, the tables and the breakdown all show the same numbers.
 const pNow = prices[head]
+const btcUsdNow = pNow[BTC_FEED] ?? pNow['feed:0xccadc697c55bbb68dc5bcdf8d3cbe83cdd4e071e'] ?? null
 const summary = [], attribution = []
 for (const sc of SCOPES) {
   const rows = daily.filter((r) => r.scope === sc.key)
@@ -1123,6 +1244,8 @@ for (const sc of SCOPES) {
   const twLp = sum(finished, (r) => r.lp_tw_usd), earnN = sum(finished, (r) => r.earn_usd)
   const value = last?.value_usd ?? r2(n.value), invested = last?.invested_usd ?? r2(n.c.invested), hodl = last?.hodl_usd ?? r2(n.hodl), allEth = last?.all_eth_usd ?? r2(n.ethHodlUsd)
   const hodlEthUnits = units(n.c.hodl.get('ETH') ?? 0n, 18)
+  const hodlBtcUnits = sum([...n.c.hodl], ([k, a]) => (isBtc(k) ? units(a, ALL_TOKENS[k]?.decimals ?? 8) : 0))
+  const hodlBtcUsd = r2(sum([...n.c.hodl], ([k, a]) => (isBtc(k) ? valueOf(k, a, pNow) : 0)))
   const hodlStable = r2(sum([...n.c.hodl], ([k, a]) => (ALL_TOKENS[k]?.price === 'usd' ? valueOf(k, a, pNow) : 0)))
   const rewards = r2(sum(rows, (r) => r.earn_aero_usd)), fees = r2(sum(rows, (r) => r.earn_fee_usd))
   const gasEth = units(n.c.gasWei, 18), gasUsd = r2(gasEth * pNow.eth)
@@ -1131,6 +1254,7 @@ for (const sc of SCOPES) {
   // then) against what it was worth when earned.
   const aeroNow = (n.aeroHeld + n.pendingAero - units(n.c.aeroInUnits, 18)) * (pNow.aero ?? 0) + n.c.aeroOutUsd
   const pools = poolCompare(sc.wallets, value)
+  const btcPools = btcPoolCompare(sc.wallets, value)
   const costFrom = sc.added ? COST_FROM[sc.key] ?? null : null
   summary.push({
     scope: sc.key, scope_label: sc.label, ...(sc.group ? { group: true } : {}), ...(sc.added ? { added: true } : {}), ...(costFrom ? { cost_from: costFrom } : {}),
@@ -1140,7 +1264,7 @@ for (const sc of SCOPES) {
     invested_usd: invested, value_usd: value, pnl_usd: pnl, pnl_pct: invested > 0 ? r6(pnl / invested) : null,
     hodl_usd: hodl, vs_hodl_usd: r2(value - hodl),
     // The held coins split so the page can move them with the live ETH price and name what they hold.
-    hodl_eth: r6(hodlEthUnits), hodl_rest_usd: r2(hodl - hodlEthUnits * pNow.eth), hodl_stable_usd: hodlStable,
+    hodl_eth: r6(hodlEthUnits), hodl_rest_usd: r2(hodl - hodlEthUnits * pNow.eth), hodl_stable_usd: hodlStable, hodl_btc: r6(hodlBtcUnits), hodl_btc_usd: hodlBtcUsd,
     // What if every dollar put in had bought ETH at the time: its ETH units so the page moves it with the live price.
     all_eth: r6(n.c.ethHodl), all_eth_usd: allEth, vs_eth_usd: r2(value - allEth),
     earn_total_usd: r2(rewards + fees), rewards_usd: rewards, fees_usd: fees,
@@ -1151,13 +1275,14 @@ for (const sc of SCOPES) {
     today_usd: last?.partial ? last.earn_usd : null, yesterday_usd: (last?.partial ? prevRow : last)?.earn_usd ?? null,
     apr_days: finished.length, earn_7d_usd: r2(earnN), apr_7d: twLp > 0 ? r6((earnN / twLp) * 365) : null,
     lp_usd: last?.lp_usd ?? r2(n.lp), wallet_usd: last?.wallet_usd ?? r2(n.wallet), pending_usd: r2(n.pending), fees_unclaimed_usd: r2(n.feesNow),
-    gas_eth: r6(gasEth), gas_usd: gasUsd, eth_usd: r2(pNow.eth), aero_usd: pNow.aero == null ? null : r6(pNow.aero),
-    eth_ref_pool: PRICE.ethPool, // the page reads it live; a public pool, not a wallet
+    gas_eth: r6(gasEth), gas_usd: gasUsd, eth_usd: r2(pNow.eth), btc_usd: btcUsdNow == null ? null : r2(btcUsdNow), aero_usd: pNow.aero == null ? null : r6(pNow.aero),
+    eth_ref_pool: PRICE.ethPool, btc_ref_pool: BTC_REF_POOL, // the page reads them live; public pools, not wallets
     flagged: sum(sc.wallets, (k) => walletData[k].flagged.length + walletData[k].warnings.length),
     to_check_count: checks.length, to_check: checks.slice(0, 20).map(({ block, ...x }) => x), to_check_txs: [...new Set(checks.map((x) => x.tx))],
     ...ethPrices(sc.wallets, invested, r2(rewards + fees), value),
     unpriced: unpricedOf(sc.wallets).map(({ address, chain }) => ({ address, symbol: unpricedSymbols[address], chain, held: sc.wallets.some((k) => unpricedHeld.has(`${k}:${chain}:${address}`)) })),
     pool_compare: pools,
+    btc_pool_compare: btcPools,
     stock_pools: stockList(pools, value),
   })
   // From money put in to value now; the AERO step is aeroNow minus what it was worth when earned.

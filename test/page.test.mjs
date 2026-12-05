@@ -653,3 +653,65 @@ test('range helper simplifies to ETH/USDC and ETH/BTC, migrates legacy ids, keep
   assert.equal(calcHelperRange(HELPER_PAIRS[0], 0, 5), null)
   assert.equal(calcHelperRange(HELPER_PAIRS[0], 2000, 100), null)
 })
+
+test('dualExit activates for meaningful BTC holdings, computes co-move targets/shares/fallbacks, and handles edge cases', () => {
+  const dualExit = pageFn('dualexit', 'dualExit')
+  // Below $100 BTC or below 3% of total holdings -> stays single-asset (ETH-only) mode.
+  const smallUsd = dualExit({ eth: 5, ethUsd: 2000, btc: 0.001, btcUsd: 70000, otherUsd: 1000, targetCost: 15000, targetEven: 13000 })
+  assert.equal(smallUsd.dual, false)
+  const smallShare = dualExit({ eth: 100, ethUsd: 2000, btc: 0.05, btcUsd: 70000, otherUsd: 1000, targetCost: 220000, targetEven: 210000 })
+  assert.equal(smallShare.dual, false)
+  // Meaningful BTC (>= $100 and >= 3%): co-move target preserves current ETH/BTC ratio + solo fallbacks.
+  const d = dualExit({ eth: 5, ethUsd: 2000, btc: 0.1, btcUsd: 70000, otherUsd: 3000, targetCost: 25000, targetEven: 22000 })
+  assert.equal(d.dual, true)
+  assert.equal(d.ethVal, 10000)
+  assert.equal(d.btcVal, 7000)
+  assert.equal(d.totalVal, 20000)
+  assert.deepEqual(d.share, { eth: 0.5, btc: 0.35, other: 0.15 })
+  assert.equal(d.cost.covered, false)
+  assert.equal(d.cost.eth, Math.ceil((22000 / 17000) * 2000))
+  assert.equal(d.cost.btc, Math.ceil((22000 / 17000) * 70000))
+  assert.ok(Math.abs(d.cost.gap - (22000 / 17000 - 1)) < 1e-12)
+  assert.equal(d.even.eth, Math.ceil((19000 / 17000) * 2000))
+  assert.equal(d.even.btc, Math.ceil((19000 / 17000) * 70000))
+  assert.equal(d.soloEthCost, 3000)
+  assert.equal(d.soloBtcCost, 120000)
+  // Other assets alone cover target -> covered: true.
+  const cov = dualExit({ eth: 2, ethUsd: 2000, btc: 0.05, btcUsd: 70000, otherUsd: 12000, targetCost: 11000, targetEven: 10000 })
+  assert.equal(cov.dual, true)
+  assert.deepEqual(cov.cost.covered, true)
+  assert.equal(cov.even.covered, true)
+  assert.equal(cov.soloEthCost, 0)
+  assert.equal(cov.soloBtcCost, 0)
+  // Crypto value too tiny to move target -> cost: null while dual remains false (< $100 crypto).
+  const tiny = dualExit({ eth: 0.01, ethUsd: 2000, btc: 0.001, btcUsd: 70000, otherUsd: 500, targetCost: 2000, targetEven: 1800 })
+  assert.equal(tiny.dual, false)
+  assert.equal(tiny.cost, null)
+})
+
+test('outsideText and hodlSub display wallet and benchmark BTC cleanly alongside ETH and stablecoins', () => {
+  const outsideText = pageFn(['fmt', 'outside'], 'outsideText')
+  const hodlSub = pageFn(['fmt', 'hodlsub'], 'hodlSub')
+  assert.equal(
+    outsideText({ eth_units_wallet: 1, wallet_rest_usd: 4500, wallet_btc_usd: 3500, btc_units_wallet: 0.05, eth_usd: 2000, btc_usd: 70000 }),
+    '没放进池子：1 ETH（$2,000）、0.05 BTC（$3,500）、其他资产 $1,000，不赚利息。',
+  )
+  assert.equal(
+    outsideText({ eth_units_wallet: 0, wallet_rest_usd: 3500, wallet_btc_usd: 3500, btc_units_wallet: 0.05, eth_usd: 2000, btc_usd: 70000 }),
+    '没放进池子：0.05 BTC（$3,500），不赚利息。',
+  )
+  // Dust BTC (< 0.0005) stays omitted and does not skew remainder.
+  assert.equal(
+    outsideText({ eth_units_wallet: 0, wallet_rest_usd: 200, wallet_btc_usd: 7, btc_units_wallet: 0.0001, eth_usd: 2000, btc_usd: 70000 }),
+    '没放进池子：其他资产 $200，不赚利息。',
+  )
+  assert.equal(
+    hodlSub({ hodl_usd: 15000, hodl_eth: 2.5, hodl_btc: 0.05, hodl_btc_usd: 3500, hodl_rest_usd: 10000, hodl_stable_usd: 5300, btc_usd: 70000 }),
+    '原币现值 $15,000（2.5 ETH + 0.05 BTC + $5,300 稳定币 + $1,200 其他）',
+  )
+  assert.equal(
+    hodlSub({ hodl_usd: 15000, hodl_eth: 2.5, hodl_btc: 0.05, hodl_btc_usd: 3500, hodl_rest_usd: 10000 }),
+    '原币现值 $15,000（2.5 ETH + 0.05 BTC + $6,500 其他）',
+  )
+})
+
