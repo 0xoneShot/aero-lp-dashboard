@@ -1,5 +1,12 @@
 # 更新日志
 
+## 1.26.0 — 2026-12-05
+
+- 新增：跨链 `ETH/BTC` 池子收益对比（`lib/config.mjs`、`lib/pools.mjs`、`src/run.mjs`），在独立缓存 `data/cache/btc-pools.json` 采样 Base `cbBTC`/`WBTC`、以太坊 `WBTC`/`cbBTC`、OP `WBTC`、Arbitrum `WBTC`/`cbBTC` 与 Ink `kBTC` 池子的质押 AERO 与不质押手续费年化，固定按 `±5%` 对比近 7 天 `ETH/BTC` 汇率波动损耗线（`ethBtcVol`）。
+- 新增：`ETH/BTC` 专属手机提醒（`lib/alerts.mjs`、`scripts/alerts.mjs`）：持仓时同池质押↔手续费或跨链稳定领先至少 15 个百分点且 3 天内回本推送 `btc_switch`，区间内连续满 3 天低于 `ETH/BTC` 损耗线推送 `btc_under`；实时失败回退与 `cost` 涨回成本提醒同步支持计入账户 BTC 现值。
+- 新增：全资产 `ETH + BTC` 成本核算与「撤出后的 ETH / BTC 成本价」（`src/run.mjs`、`dashboard/index.html`）：实时跟踪 `btc_usd`、钱包与曲线 BTC 敞口；当持有有分量的 BTC 时按当前汇率输出 `ETH + BTC` 同步反弹成本与回本目标、当前敞口拆解及单币补齐参考，并在「几个钱包对比」与浏览器实时刷新中保持一致。
+- 优化：看板「仓位」卡片右上角同步显示 BTC 现价，展示所持 `ETH/BTC` 池的 `平常 · 损耗线（按 ±5%）`、同池另一边更高收益及连续低于损耗线预警；「哪个池子利息高」支持 `ETH / USDC` 与 `ETH / BTC` 一键切换；「挂区间助手」切换到 `ETH / BTC` 时附带跨链最高年化参考；钱包空闲 BTC 与原币基准拆解均可精准分项展示。
+
 ## 1.25.1 — 2026-12-05
 
 - 优化：「挂区间助手」从 4 个按链区分的池子精简为通用的 **`ETH / USDC`** 与 **`ETH / BTC`** 两个币对（`ETH / USDC` 复用实时参考价及上次更新价兜底，`ETH / BTC` 优先读 Base 主池并在异常时自动回退以太坊池，兼容迁移旧版缓存）；仅在 `ETH / BTC` 下显示正反计价切换按钮并写明目标方向，自定义宽度刷新后继续保留显示，新增「`空闲 ETH`」快捷填入按钮（分仓留币时显示）及换币美元参考。
