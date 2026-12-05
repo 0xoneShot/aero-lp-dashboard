@@ -123,3 +123,39 @@ test('the ETH share of a range is a half at its centre, all of it below the rang
     assert.ok(Math.abs(splitShare(low, high, P) - (e * P) / (e * P + u)) < 1e-9, `${P}`)
   }
 })
+
+import { amountsForLiquidity, sqrtRatioAtTick, priceFromSqrt } from '../lib/univ3.mjs'
+test('inverted WETH/WBTC (WBTC token0, WETH token1) matches Uniswap V3 amounts in, below, and above range', () => {
+  const WBTC = '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599', WETH = '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2'
+  const wbtcUsd = 65000
+  const kind = { eth: (a) => a === WETH, usd: () => false, coin: (a) => (a === WBTC ? { symbol: 'WBTC', decimals: 8, usd: wbtcUsd } : null) }
+  // 1 WBTC ≈ 32 WETH -> raw = 32e10 -> tick ≈ 264980; ±5% ticks around it
+  const tickLower = 264480, tickUpper = 265480, tickNow = 264980
+  const sqrtP = sqrtRatioAtTick(tickNow), liquidity = 5n * 10n ** 14n
+  const c = usdCurve({ token0: WBTC, token1: WETH, tickLower, tickUpper, liquidity, sqrtP, inRange: true, fees0: 100000n, fees1: 5n * 10n ** 16n }, kind)
+  assert.equal(c.invert, true)
+  assert.equal(c.quote.symbol, 'WBTC')
+  assert.ok(c.low < c.pool && c.pool < c.high)
+  assert.ok(c.quote.low < c.quote.pool && c.quote.pool < c.quote.high)
+  // Live slot0 formula used by dashboard/index.html and scripts/alerts.mjs
+  const raw = priceFromSqrt(sqrtP, 0, 0)
+  assert.ok(near(c.scale / raw, c.pool, 1e-9))
+  // In-range amounts match amountsForLiquidity (8-decimal WBTC floors to whole satoshis)
+  const inAmt = amountsForLiquidity(sqrtP, tickLower, tickUpper, liquidity)
+  const [eIn, uIn] = amountsAtUsd(c, c.pool)
+  assert.ok(near(eIn, Number(inAmt.amount1) / 1e18, 1e-9))
+  assert.ok(near(uIn, (Number(inAmt.amount0) / 1e8) * wbtcUsd, 1e-6))
+  // Below ETH dollar range (ETH cheaper in WBTC -> raw tick above tickUpper -> all token1 = WETH)
+  const belowAmt = amountsForLiquidity(sqrtRatioAtTick(tickUpper + 100), tickLower, tickUpper, liquidity)
+  const [eLo, uLo] = amountsAtUsd(c, c.low * 0.99)
+  assert.equal(uLo, 0)
+  assert.ok(near(eLo, Number(belowAmt.amount1) / 1e18, 1e-9))
+  // Above ETH dollar range (ETH costlier in WBTC -> raw tick below tickLower -> all token0 = WBTC)
+  const aboveAmt = amountsForLiquidity(sqrtRatioAtTick(tickLower - 100), tickLower, tickUpper, liquidity)
+  const [eHi, uHi] = amountsAtUsd(c, c.high * 1.01)
+  assert.equal(eHi, 0)
+  assert.ok(near(uHi, (Number(aboveAmt.amount0) / 1e8) * wbtcUsd, 1e-6))
+  // Extra fees map token0 -> WBTC USD and token1 -> WETH
+  assert.ok(near(c.extraEth, 0.05, 1e-12))
+  assert.ok(near(c.extraUsd, 0.001 * wbtcUsd, 1e-9))
+})

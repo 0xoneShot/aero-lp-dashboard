@@ -510,6 +510,18 @@ test('WBTC has a price: a swap into cbBTC is a swap, not cbBTC from nowhere', ()
   assert.deepEqual(L.a.warnings, [])
 })
 
+test('Ethereum WBTC has a price and shares canon with Base WBTC', () => {
+  const ETH_WBTC = '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599', BASE_WBTC = '0x0555e30da8f98308edb960aa94c0db47230d2b9c'
+  const ROUTER = '0x00000000000000000000000000000000000000c3'
+  assert.equal(ETHC.tokens[ETH_WBTC]?.symbol, 'WBTC')
+  assert.equal(ETHC.tokens[ETH_WBTC]?.decimals, 8)
+  assert.equal(ETHC.tokens[ETH_WBTC]?.canon, BASE_WBTC)
+  const L = ledgerOn(ETHC, [{ hash: '0xde', from: WA, to: ROUTER, logs: [transfer(ETHC.weth, WA, ROUTER, 10n ** 18n), transfer(ETH_WBTC, FAKE, WA, 3000000n)] }])
+  assert.deepEqual(legsOf(L, 'a', '0xde'), ['0xc02a:-1000000000000000000:internal', '0x2260:3000000:internal'])
+  assert.deepEqual(L.a.warnings, [])
+  assert.deepEqual(L.a.unpriced, [])
+})
+
 test('a staked position first seen when a router unstakes it for the wallet was the wallet\'s: not money in', () => {
   const ROUTER = '0x00000000000000000000000000000000000000f0'
   const unstake = { address: GAUGE, topics: [TOPIC.GaugeWithdraw, pad(ROUTER), pad(WA), num(41)], data: num(1) }
