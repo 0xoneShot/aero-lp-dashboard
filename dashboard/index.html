@@ -147,6 +147,22 @@
   .lp-about .lp-subhead { color: var(--color-fg); margin-bottom: 4px; }
   .lp-about ul { margin: 0; padding-left: 1.2em; }
   .lp-about li + li { margin-top: 4px; }
+
+  .lp-helper-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .lp-helper-bar .lp-switch { flex-wrap: wrap; border-radius: 10px; max-width: 100%; }
+  .lp-helper-in { font: inherit; font-size: 12px; width: 64px; padding: 3px 8px; border: 1px solid var(--color-border-line); border-radius: 999px; background: var(--color-bg); color: var(--color-fg); text-align: right; }
+  .lp-helper-in:focus-visible, .lp-helper-copy:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; }
+  .lp-helper-now { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; font-size: 14px; }
+  .lp-helper-price { font-family: var(--font-anthropic-serif); font-size: 18px; font-weight: 400; }
+  .lp-helper-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 560px) { .lp-helper-grid { grid-template-columns: minmax(0, 1fr); } }
+  .lp-helper-box { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid var(--color-border-line); border-radius: 8px; background: var(--color-bg); min-width: 0; }
+  .lp-helper-box-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .lp-helper-val { font-family: var(--font-anthropic-serif); font-size: 20px; line-height: 1.2; word-break: break-all; }
+  .lp-helper-copy { font: inherit; font-size: 12px; padding: 3px 10px; border: 1px solid var(--color-border-line); border-radius: 999px; background: transparent; color: var(--color-fg); cursor: pointer; flex: none; }
+  .lp-helper-copy.ok { color: var(--color-ok); border-color: currentColor; }
+  .lp-helper-swap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--color-fg-muted); }
+  .lp-helper-swap .lp-helper-in { width: 84px; }
 </style>
 
 <div class="lp">
@@ -220,6 +236,46 @@
         <div class="lp-tablewrap"><table class="lp-pools"><thead><tr><th>池子</th><th>质押<br>拿 AERO</th><th>不质押<br>拿手续费</th></tr></thead><tbody id="pools-body"></tbody></table></div>
         <button type="button" class="lp-refresh lp-more" id="pools-more" hidden></button>
         <p class="lp-note" id="pools-note"></p>
+      </div>
+    </details>
+
+    <details class="lp-fold" id="helper" data-fold="helper">
+      <summary><span class="lp-sum"><span class="lp-fold-title">挂区间助手</span><span class="lp-fold-hint" id="helper-hint">实时上下沿 · 一键复制</span><span class="lp-chev" aria-hidden="true"></span></span></summary>
+      <div class="lp-fold-body">
+        <div class="lp-helper-bar">
+          <div class="lp-switch" role="group" aria-label="选择池子" id="helper-pool"></div>
+        </div>
+        <div class="lp-helper-bar">
+          <div class="lp-switch" role="group" aria-label="区间宽度" id="helper-width"></div>
+          <label class="lp-note">自定义 ±<input type="number" class="lp-helper-in" id="helper-custom" min="0.2" max="50" step="0.1" placeholder="5">%</label>
+          <button type="button" class="lp-refresh" id="helper-flip">切换正反计价</button>
+          <button type="button" class="lp-refresh" id="helper-reload">刷新现价</button>
+        </div>
+        <div class="lp-helper-now">
+          <span>当前池价 <b class="lp-helper-price" id="helper-now">—</b> <span class="lp-note" id="helper-unit"></span></span>
+          <span class="lp-note" id="helper-meta"></span>
+        </div>
+        <div class="lp-helper-grid">
+          <div class="lp-helper-box">
+            <div class="lp-helper-box-main"><span class="lp-kpi-label" id="helper-lo-lbl">下沿（Min Price）</span><span class="lp-helper-val" id="helper-lo">—</span></div>
+            <button type="button" class="lp-helper-copy" id="helper-copy-lo">复制</button>
+          </div>
+          <div class="lp-helper-box">
+            <div class="lp-helper-box-main"><span class="lp-kpi-label" id="helper-hi-lbl">上沿（Max Price）</span><span class="lp-helper-val" id="helper-hi">—</span></div>
+            <button type="button" class="lp-helper-copy" id="helper-copy-hi">复制</button>
+          </div>
+        </div>
+        <p class="lp-line" id="helper-ratio"></p>
+        <div class="lp-helper-swap">
+          <label>计划投入 <input type="number" class="lp-helper-in" id="helper-eth" min="0" step="any" placeholder="ETH 数量"> ETH</label>
+          <div class="lp-switch" role="group" aria-label="按当前 ETH 比例填入" id="helper-pct">
+            <button type="button" data-pct="0.25">25%</button>
+            <button type="button" data-pct="0.5">50%</button>
+            <button type="button" data-pct="1">全部</button>
+          </div>
+        </div>
+        <p class="lp-line" id="helper-plan"></p>
+        <p class="lp-note">直接复制上下沿粘进 Aero 的 Min / Max Price 输入框（不要拖快捷滑块），刻度已按池子 tickSpacing 对齐。</p>
       </div>
     </details>
 
@@ -1757,6 +1813,200 @@
     put('k-aero-drift', drift && Math.abs(drift) >= 0.5 ? `AERO 涨跌让利息${drift < 0 ? '少了' : '多了'} ${fmtUsd(Math.abs(drift))}` : '', drift);
     put('k-earn-mix', s ? `累计利息里 ${fmtNum(s.aero_earned, 2)} 个 AERO + 手续费 ${fmtUsd(s.fees_usd)}` : '');
   }
+  /* helper:start */
+  const HELPER_POOLS = [
+    { id: 'eth-usdc', label: '以太坊 ETH/USDC', chain: 'eth', chainLabel: '以太坊', cl: 'CL50', spacing: 50, address: '0xd661623947ef2ead12d577b47021c167d163b0c5', invert: true, scale: 1e12, quote: 'USDC', kind: 'usd', defW: 12, defFlip: false },
+    { id: 'base-usdc', label: 'Base ETH/USDC', chain: 'base', chainLabel: 'Base', cl: 'CL50', spacing: 50, address: '0x4a7af46bc8abc00048c6c7920a1488daf568366c', invert: false, scale: 1e12, quote: 'USDC', kind: 'usd', defW: 12, defFlip: false },
+    { id: 'base-cbbtc', label: 'Base ETH/cbBTC', chain: 'base', chainLabel: 'Base', cl: 'CL10', spacing: 10, address: '0xbb5507daae822ba89c4da61bbfdf4b49a1666bac', invert: false, scale: 1e10, quote: 'cbBTC', kind: 'btc', defW: 5, defFlip: false },
+    { id: 'eth-wbtc', label: '以太坊 ETH/WBTC', chain: 'eth', chainLabel: '以太坊', cl: 'CL10', spacing: 10, address: '0x4650ff4fe74407859219c8eb9ce5cffc91c7988d', invert: true, scale: 1e10, quote: 'WBTC', kind: 'btc', defW: 5, defFlip: true },
+  ];
+  // Tick-aligned bounds for a ±halfPct range around a pool's raw slot0 price (token1_raw / token0_raw).
+  // `pool.invert`: token0 is the quote coin (Ethereum WETH/USDC, Ethereum WETH/WBTC), so higher raw tick = lower quote/ETH.
+  // `flip`: display quote-per-WETH when false (e.g. USDC / WETH, cbBTC / WETH), WETH-per-quote when true (e.g. WETH / WBTC).
+  function calcHelperRange(pool, rawPrice, halfPct, flip = false, ethIn = 0) {
+    if (!pool || !(rawPrice > 0) || !Number.isFinite(rawPrice) || !(halfPct > 0) || halfPct >= 95) return null;
+    const w = halfPct / 100, sp = pool.spacing, ln = Math.log(1.0001);
+    const P = pool.invert ? pool.scale / rawPrice : rawPrice * pool.scale; // quote per 1 WETH
+    if (!(P > 0) || !Number.isFinite(P)) return null;
+    let tLo, tHi;
+    if (!pool.invert) {
+      tLo = Math.round(Math.log((P * (1 - w)) / pool.scale) / ln / sp) * sp + 0;
+      tHi = Math.round(Math.log((P * (1 + w)) / pool.scale) / ln / sp) * sp + 0;
+    } else {
+      tLo = Math.round(Math.log(pool.scale / (P * (1 + w))) / ln / sp) * sp + 0;
+      tHi = Math.round(Math.log(pool.scale / (P * (1 - w))) / ln / sp) * sp + 0;
+    }
+    if (tLo >= tHi) {
+      const base = Math.floor(Math.log(rawPrice) / ln / sp) * sp + 0;
+      tLo = base; tHi = base + sp;
+    }
+    const pLo = pool.invert ? pool.scale / 1.0001 ** tHi : pool.scale * 1.0001 ** tLo;
+    const pHi = pool.invert ? pool.scale / 1.0001 ** tLo : pool.scale * 1.0001 ** tHi;
+    const ethShare = P <= pLo ? 1 : P >= pHi ? 0 : (() => {
+      const e = 1 / Math.sqrt(P) - 1 / Math.sqrt(pHi), u = Math.sqrt(P) - Math.sqrt(pLo);
+      return (e * P) / (e * P + u);
+    })();
+    const dispNow = flip ? 1 / P : P;
+    const dispLo = flip ? 1 / pHi : pLo;
+    const dispHi = flip ? 1 / pLo : pHi;
+    const pctLo = (dispLo / dispNow - 1) * 100, pctHi = (dispHi / dispNow - 1) * 100;
+    const unit = flip ? `WETH / ${pool.quote}` : `${pool.quote} / WETH`;
+    const swap = ethIn > 0 ? { keepEth: ethIn * ethShare, swapEth: ethIn * (1 - ethShare), getQuote: ethIn * (1 - ethShare) * P } : null;
+    return { tLo, tHi, P, pLo, pHi, ethShare, dispNow, dispLo, dispHi, pctLo, pctHi, unit, swap };
+  }
+  function fmtHelperNum(v, kind, flip) {
+    if (!Number.isFinite(v) || v <= 0) return '—';
+    if (kind === 'usd' && !flip) return v >= 100 ? v.toFixed(2) : v.toPrecision(5);
+    if (v >= 10) return v.toFixed(3);
+    if (v >= 0.01) return v.toFixed(5);
+    return v.toPrecision(5);
+  }
+  /* helper:end */
+
+  const HELPER_WIDTHS = [3.5, 5, 8, 10, 12];
+  const HELPER_KEY = 'aero-helper';
+  let helperState = { poolId: 'base-cbbtc', widths: { usd: 12, btc: 5 }, flips: {} };
+  try {
+    const saved = JSON.parse(localStorage.getItem(HELPER_KEY) ?? 'null');
+    if (saved && typeof saved === 'object') {
+      if (HELPER_POOLS.some((p) => p.id === saved.poolId)) helperState.poolId = saved.poolId;
+      if (saved.widths && typeof saved.widths === 'object') helperState.widths = { ...helperState.widths, ...saved.widths };
+      if (saved.flips && typeof saved.flips === 'object') helperState.flips = { ...saved.flips };
+    }
+  } catch {}
+  const saveHelper = () => { try { localStorage.setItem(HELPER_KEY, JSON.stringify(helperState)); } catch {} };
+  const helperPool = () => HELPER_POOLS.find((p) => p.id === helperState.poolId) ?? HELPER_POOLS[0];
+  const helperFlip = (p) => (p.id in helperState.flips ? Boolean(helperState.flips[p.id]) : p.defFlip);
+  const helperWidth = (p) => { const w = Number(helperState.widths[p.kind]); return w > 0 && w < 95 ? w : p.defW; };
+  const helperQuotes = {}; // poolId -> { raw, at, err }
+  let helperBusy = null, helperLastBounds = { lo: '', hi: '' };
+
+  function buildHelperControls() {
+    const pBox = $('helper-pool');
+    pBox.replaceChildren(...HELPER_POOLS.map((p) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.dataset.pool = p.id; b.textContent = p.label;
+      b.addEventListener('click', () => { helperState.poolId = p.id; saveHelper(); $('helper-custom').value = ''; drawHelper(); readHelperQuote(false); });
+      return b;
+    }));
+    const wBox = $('helper-width');
+    wBox.replaceChildren(...HELPER_WIDTHS.map((w) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.dataset.w = String(w); b.textContent = `±${w}%`;
+      b.addEventListener('click', () => { const p = helperPool(); helperState.widths[p.kind] = w; saveHelper(); $('helper-custom').value = ''; drawHelper(); });
+      return b;
+    }));
+    $('helper-custom').addEventListener('input', (e) => {
+      const v = Number(e.target.value);
+      if (v >= 0.2 && v <= 50) { helperState.widths[helperPool().kind] = v; saveHelper(); drawHelper(); }
+    });
+    $('helper-flip').addEventListener('click', () => {
+      const p = helperPool();
+      helperState.flips[p.id] = !helperFlip(p);
+      saveHelper(); drawHelper();
+    });
+    $('helper-reload').addEventListener('click', () => readHelperQuote(true));
+    $('helper-eth').addEventListener('input', () => drawHelper());
+    for (const b of $('helper-pct').querySelectorAll('button[data-pct]')) {
+      b.addEventListener('click', () => {
+        const s = current();
+        const avail = s ? (s.eth_units_now > 0 ? s.eth_units_now : s.eth_units_wallet ?? 0) : 0;
+        if (avail > 0) { $('helper-eth').value = String(Math.round(avail * Number(b.dataset.pct) * 1e4) / 1e4); drawHelper(); }
+      });
+    }
+    const wireCopy = (btnId, key) => $(btnId).addEventListener('click', async () => {
+      const txt = helperLastBounds[key];
+      if (!txt) return;
+      let ok = false;
+      try { if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(txt); ok = true; } } catch {}
+      if (!ok) {
+        try {
+          const ta = document.createElement('textarea'); ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
+          document.body.appendChild(ta); ta.select(); ok = document.execCommand('copy'); ta.remove();
+        } catch {}
+      }
+      if (ok) {
+        const btn = $(btnId); btn.textContent = '已复制'; btn.classList.add('ok');
+        clearTimeout(btn._t); btn._t = setTimeout(() => { btn.textContent = '复制'; btn.classList.remove('ok'); }, 1500);
+      }
+    });
+    wireCopy('helper-copy-lo', 'lo');
+    wireCopy('helper-copy-hi', 'hi');
+  }
+
+  async function readHelperQuote(force) {
+    if (!$('helper').open) return;
+    const p = helperPool();
+    const shared = live?.pools?.[`${p.chain}:${p.address}`];
+    if (!force && shared && Date.now() - live.at < 12000) {
+      helperQuotes[p.id] = { raw: shared.raw, at: live.at, err: false };
+      drawHelper();
+      return;
+    }
+    const cur = helperQuotes[p.id];
+    if (!force && cur && !cur.err && Date.now() - cur.at < 12000) return;
+    if (helperBusy === p.id) return;
+    helperBusy = p.id;
+    const btn = $('helper-reload');
+    btn.disabled = true; btn.textContent = '读取中…';
+    try {
+      const [hex] = await rpcBatch(p.chain, [{ jsonrpc: '2.0', id: 0, method: 'eth_call', params: [{ to: p.address, data: '0x3850c7bd' }, 'latest'] }]);
+      const x = Number(BigInt('0x' + hex.slice(2, 66))) / 2 ** 96;
+      const raw = x * x;
+      if (!(raw > 0) || !Number.isFinite(raw)) throw new Error('bad slot0');
+      helperQuotes[p.id] = { raw, at: Date.now(), err: false };
+    } catch {
+      helperQuotes[p.id] = { ...(helperQuotes[p.id] ?? {}), err: true };
+    } finally {
+      helperBusy = null; btn.disabled = false; btn.textContent = '刷新现价';
+      drawHelper();
+    }
+  }
+
+  function drawHelper() {
+    const p = helperPool(), w = helperWidth(p), flip = helperFlip(p);
+    for (const b of $('helper-pool').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.pool === p.id));
+    for (const b of $('helper-width').querySelectorAll('button')) b.setAttribute('aria-pressed', String(Number(b.dataset.w) === w));
+    const q = helperQuotes[p.id];
+    const shared = live?.pools?.[`${p.chain}:${p.address}`];
+    const raw = (shared && (!q || live.at > (q.at ?? 0))) ? shared.raw : q?.raw;
+    const shortAddr = `${p.address.slice(0, 6)}…${p.address.slice(-4)}`;
+    $('helper-meta').textContent = `${p.chainLabel} · ${p.cl} · ${shortAddr}${q?.err && !raw ? ' · 读取失败，点刷新重试' : ''}`;
+    const ethIn = Math.max(0, Number($('helper-eth').value) || 0);
+    const r = raw ? calcHelperRange(p, raw, w, flip, ethIn) : null;
+    if (!r) {
+      $('helper-now').textContent = '—'; $('helper-unit').textContent = flip ? `WETH / ${p.quote}` : `${p.quote} / WETH`;
+      $('helper-lo').textContent = '—'; $('helper-hi').textContent = '—';
+      $('helper-lo-lbl').textContent = '下沿（Min Price）'; $('helper-hi-lbl').textContent = '上沿（Max Price）';
+      $('helper-ratio').textContent = ''; $('helper-plan').textContent = '';
+      helperLastBounds = { lo: '', hi: '' };
+      return;
+    }
+    const loStr = fmtHelperNum(r.dispLo, p.kind, flip), hiStr = fmtHelperNum(r.dispHi, p.kind, flip);
+    helperLastBounds = { lo: loStr, hi: hiStr };
+    $('helper-now').textContent = fmtHelperNum(r.dispNow, p.kind, flip);
+    $('helper-unit').textContent = r.unit;
+    $('helper-lo-lbl').textContent = `下沿（Min · ${r.pctLo.toFixed(1)}%）`;
+    $('helper-hi-lbl').textContent = `上沿（Max · +${r.pctHi.toFixed(1)}%）`;
+    $('helper-lo').textContent = loStr;
+    $('helper-hi').textContent = hiStr;
+    $('helper-hint').textContent = `${p.label} ±${w}%：${loStr} – ${hiStr}`;
+    $('helper-ratio').textContent = `当前区间配比：WETH ${(r.ethShare * 100).toFixed(1)}% / ${p.quote} ${((1 - r.ethShare) * 100).toFixed(1)}%`;
+    const plan = $('helper-plan');
+    if (r.swap) {
+      const qStr = p.kind === 'usd' ? `$${fmtNum(r.swap.getQuote, 0)} ${p.quote}` : `${r.swap.getQuote.toFixed(5)} ${p.quote}`;
+      plan.replaceChildren(
+        '换 ', Object.assign(document.createElement('b'), { textContent: `${r.swap.swapEth.toFixed(4)} ETH` }),
+        ' 成约 ', Object.assign(document.createElement('b'), { textContent: qStr }),
+        '，留 ', Object.assign(document.createElement('b'), { textContent: `${r.swap.keepEth.toFixed(4)} ETH` }),
+        ' 的 WETH',
+      );
+    } else {
+      plan.textContent = '';
+    }
+  }
+  buildHelperControls();
+
   const tipOpen = (id) => [...document.querySelectorAll(`#${id} .lp-tip`)].some((t) => t.style.display === 'block');
   // A closed fold has no width (a chart drawn there falls back to 600 units and its text shrinks): the
   // charts and the table of 收益明细 are drawn while it is open, and at once when it opens.
@@ -1767,6 +2017,7 @@
     drawScopes(sc);
     const lives = allLive(), s = lives.find((r) => r.scope === sc) ?? null;
     drawHead(s); drawRange(s); drawDecide(s); drawExit(s); drawNumbers(s); drawCompare(lives, sc); drawPools(s); drawStocks(s);
+    if ($('helper').open) drawHelper();
     if (D.status === 'ok') {
       const v = viewRows(D, lives, sc);
       drawViewbar(v.n, v.range);
@@ -1779,6 +2030,7 @@
     const sc = scope();
     const lives = allLive(), s = lives.find((r) => r.scope === sc) ?? null;
     drawHead(s); drawRange(s); drawDecide(s); drawExit(s); drawNumbers(s); drawCompare(lives, sc);
+    if ($('helper').open) { drawHelper(); readHelperQuote(false); }
     if (D.status === 'ok' && earnOpen()) {
       const v = viewRows(D, lives, sc);
       drawViewbar(v.n, v.range);
@@ -1799,8 +2051,10 @@
       folds[d.dataset.fold] = d.open;
       try { localStorage.setItem(FOLDS_KEY, JSON.stringify(folds)); } catch {}
       if (d.id === 'f-earn' && d.open) draw();
+      if (d.id === 'helper' && d.open) { drawHelper(); readHelperQuote(false); }
     });
   }
+  if ($('helper').open) { drawHelper(); readHelperQuote(false); }
 
   let liveStarted = false;
   dash.onData(() => {

@@ -613,4 +613,41 @@ test('unpriced token notice is red while held and muted once cleared', () => {
   })
 })
 
-
+test('range helper aligns ticks, flips quote direction, and computes exact ETH/quote swap amounts', () => {
+  const { HELPER_POOLS, calcHelperRange, fmtHelperNum } = pageFn('helper', '({ HELPER_POOLS, calcHelperRange, fmtHelperNum })')
+  assert.equal(HELPER_POOLS.length, 4)
+  const sampleRaw = {
+    'eth-usdc': 1e12 / 2000,      // invert: true, P = 2000 USDC/WETH
+    'base-usdc': 2000 / 1e12,     // invert: false, P = 2000 USDC/WETH
+    'base-cbbtc': 0.03 / 1e10,    // invert: false, P = 0.03 cbBTC/WETH
+    'eth-wbtc': 1e10 / 0.03,      // invert: true, P = 0.03 WBTC/WETH
+  }
+  for (const p of HELPER_POOLS) {
+    const raw = sampleRaw[p.id]
+    for (const w of [3.5, 5, 10, 12]) {
+      const a = calcHelperRange(p, raw, w, false, 10)
+      const b = calcHelperRange(p, raw, w, true, 10)
+      assert.ok(a && b, `${p.id} ±${w}%`)
+      assert.ok(a.tLo % p.spacing === 0 && a.tHi % p.spacing === 0)
+      assert.ok(a.tLo < a.tHi)
+      assert.ok(a.pLo < a.P && a.P < a.pHi)
+      assert.ok(a.dispLo < a.dispNow && a.dispNow < a.dispHi)
+      assert.ok(b.dispLo < b.dispNow && b.dispNow < b.dispHi)
+      // Flipping direction keeps the exact same ticks and ETH/quote split, inverting prices.
+      assert.deepEqual([a.tLo, a.tHi], [b.tLo, b.tHi])
+      assert.ok(Math.abs(a.ethShare - b.ethShare) < 1e-12)
+      assert.ok(Math.abs(a.dispLo * b.dispHi - 1) < 1e-12)
+      assert.ok(Math.abs(a.dispHi * b.dispLo - 1) < 1e-12)
+      assert.ok(a.ethShare > 0.45 && a.ethShare < 0.55)
+      assert.ok(Math.abs(a.swap.keepEth + a.swap.swapEth - 10) < 1e-12)
+      assert.ok(Math.abs(a.swap.getQuote - a.swap.swapEth * a.P) < 1e-9)
+      assert.ok(!fmtHelperNum(a.dispLo, p.kind, false).includes(','))
+      assert.ok(!fmtHelperNum(b.dispLo, p.kind, true).includes('$'))
+    }
+    // Tiny width never collapses to tLo >= tHi.
+    const tiny = calcHelperRange(p, raw, 0.05, false, 0)
+    assert.ok(tiny && tiny.tLo < tiny.tHi && tiny.swap === null)
+  }
+  assert.equal(calcHelperRange(HELPER_POOLS[0], 0, 5), null)
+  assert.equal(calcHelperRange(HELPER_POOLS[0], 1e9, 100), null)
+})
