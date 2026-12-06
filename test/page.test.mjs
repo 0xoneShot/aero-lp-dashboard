@@ -906,4 +906,45 @@ test('estimateMoveCost, poolTrendTag, and dailyPick evaluate daily rebalance opt
   assert.equal(edgePick.action, 'switch')
 })
 
+test('poolFullName, partialHere dailyPick consolidation, and 3.5%+ unified pool width presets', () => {
+  const { poolFullName, dailyPick } = pageFn('sim', '({ poolFullName, dailyPick })')
+  assert.equal(poolFullName({ chain_label: 'Base', label: 'CL50' }, 'usdc'), 'Base ETH/USDC CL50')
+  assert.equal(poolFullName({ chain_label: '以太坊', label: 'WBTC CL10' }, 'btc'), '以太坊 ETH/WBTC CL10')
+  assert.equal(poolFullName({ chain_label: 'Base', label: 'cbBTC CL10' }), 'Base ETH/cbBTC CL10')
+  assert.equal(poolFullName({ chain_label: 'Base', label: 'cbETH/cbBTC CL10' }, 'btc'), 'Base cbETH/cbBTC CL10')
+
+  const splitRows = [
+    {
+      p: { chain: 'eth', chain_label: '以太坊', label: 'WBTC CL10', here: 'unstaked', stopped: false, stale: false },
+      st: { now: 0.4, recent: 0.4, median: 0.4, steady: 0.4 },
+      fe: { now: 0.45, recent: 0.45, median: 0.45, steady: 0.45 },
+    },
+    {
+      p: { chain: 'base', chain_label: 'Base', label: 'cbBTC CL10', here: 'unstaked', stopped: false, stale: false },
+      st: { now: 0.9, recent: 0.9, median: 0.9, steady: 0.9 },
+      fe: { now: 1.6, recent: 1.5, median: 1.2, steady: 1.2 },
+    },
+  ]
+  const pickSplit = dailyPick(splitRows, {
+    mode: 'daily',
+    simUsd: 10000,
+    gas1m: { base: 0.01, eth: 4 },
+    from: [
+      { chain: 'eth', label: 'WBTC CL10', mode: 'fee', usd: 5000 },
+      { chain: 'base', label: 'cbBTC CL10', mode: 'fee', usd: 5000 },
+    ],
+  })
+  assert.equal(pickSplit.top.p.label, 'cbBTC CL10')
+  assert.equal(pickSplit.top.mode, 'fee')
+  assert.equal(pickSplit.top.isHere, false)
+  assert.equal(pickSplit.top.partialHere, true)
+  assert.equal(pickSplit.action, 'switch')
+
+  assert.ok(page.includes('const POOLS_WIDTHS = [3.5, 5, 8, 10, 12];'))
+  assert.ok(page.includes('if ([3.5, 5, 8, 10, 12].includes(v.poolWidthUsdc))'))
+  assert.ok(page.includes('if ([3.5, 5, 8, 10, 12].includes(v.poolWidthBtc))'))
+  assert.ok(!page.includes('POOLS_WIDTHS_BTC'))
+  assert.ok(!page.includes('POOLS_WIDTHS_USDC'))
+})
+
 

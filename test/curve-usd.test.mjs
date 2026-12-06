@@ -131,3 +131,52 @@ test('openingDeposit: what the mint of a position took, in its own chain\'s bloc
   assert.equal(one(150, true), null)
   assert.equal(openingDeposit({ npm: NPM, tokenId: '6' }, books, events), null)
 })
+
+test('ETH-pegged base token (cbETH) against cbBTC scales cleanly into the ETH curve while cbETH/USDC stays null', () => {
+  const CBETH = '0xcb00000000000000000000000000000000000001'
+  const r = 1.14, ethUsd = 1400, cbEthUsd = ethUsd * r, ratio = 0.03628
+  const loRatio = 0.0345, hiRatio = 0.0381
+  const opts = { ...withCoin, base: (a) => (a === CBETH ? { symbol: 'cbETH', ethRatio: r } : null) }
+  const L = 5n * 10n ** 15n
+  const x = {
+    token0: CBETH, token1: B,
+    tickLower: tickOf(loRatio * 1e-10), tickUpper: tickOf(hiRatio * 1e-10),
+    liquidity: L, sqrtP: BigInt(Math.round(Math.sqrt(ratio * 1e-10) * Q96)),
+    fees0: 10n ** 17n, fees1: 50000n, inRange: true,
+  }
+  const c = usdCurve(x, opts)
+  assert.ok(c)
+  assert.equal(c.invert, false)
+  assert.equal(c.quote.base, 'cbETH')
+  assert.equal(c.quote.base_eth, r)
+  assert.equal(c.quote.symbol, 'cbBTC')
+  const raw = (Number(x.sqrtP) / Q96) ** 2
+  assert.ok(Math.abs(raw * c.scale - c.pool) < 1e-6)
+  assert.ok(Math.abs(c.pool - (ratio * BTC_USD) / r) < 1e-3)
+
+  const { amount0, amount1 } = amountsForLiquidity(x.sqrtP, x.tickLower, x.tickUpper, L)
+  const [e, u] = amountsAtUsd(c, c.pool)
+  const exactCbEthUsd = (Number(amount0) / 1e18) * cbEthUsd
+  const exactBtcUsd = (Number(amount1) / 1e8) * BTC_USD
+  assert.ok(Math.abs(e * ethUsd - exactCbEthUsd) <= 1e-3 * Math.max(1, exactCbEthUsd))
+  assert.ok(Math.abs(u - exactBtcUsd) <= 1e-3 * Math.max(1, exactBtcUsd))
+  assert.ok(Math.abs(c.extraEth * ethUsd - 0.1 * cbEthUsd) < 1e-6)
+  assert.ok(Math.abs(c.extraUsd - 40) < 1e-6)
+
+  // Inverted token order (cbBTC first, cbETH second) gives the exact same value.
+  const inv = {
+    token0: B, token1: CBETH,
+    tickLower: tickOf(1e10 / hiRatio), tickUpper: tickOf(1e10 / loRatio),
+    liquidity: L, sqrtP: BigInt(Math.round(Math.sqrt(1e10 / ratio) * Q96)),
+    fees0: 50000n, fees1: 10n ** 17n, inRange: true,
+  }
+  const ci = usdCurve(inv, opts)
+  assert.ok(ci && ci.invert)
+  const [ei, ui] = amountsAtUsd(ci, ci.pool)
+  assert.ok(Math.abs(ei * ethUsd - exactCbEthUsd) <= 1e-2 * exactCbEthUsd)
+  assert.ok(Math.abs(ui - exactBtcUsd) <= 1e-2 * exactBtcUsd)
+
+  // cbETH/USDC stays null because `base` only pairs with `coin` (not `usd`).
+  assert.equal(usdCurve({ ...ethFirst, token0: CBETH, liquidity: 1n, sqrtP: sqrtRatioAtTick(0), fees0: 0n, fees1: 0n }, opts), null)
+})
+

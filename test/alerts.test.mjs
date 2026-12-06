@@ -1693,3 +1693,50 @@ test('stopped alert fires once for staked stopped USDC/BTC pools, skips unstaked
   assert.equal(evaluate([mkSummary(), total], seed, { noPrices: true }).messages.length, 0)
 })
 
+test('cbETH/cbBTC ranges format titles, 1 cbETH ratios, and cbETH wording accurately across near, below, above, and out24 alerts', () => {
+  const cbPool = '0x5e3c5083f27654fac92126cb3fbd8773306cd90d'
+  const r = 1.14, btcUsd = 70000
+  const loR = 0.035, hiR = 0.038, loUsd = (loR * btcUsd) / r, hiUsd = (hiR * btcUsd) / r
+  const bpc = {
+    cost_line: { days: 7, vol: 0.19, rate: 0.25 },
+    pools: [{ chain: 'base', label: 'cbETH/cbBTC CL10', pool_address: cbPool, here: 'staked', fixed: { staked: { median: 0.55, recent: 0.55 }, fee: { median: 0.1 } } }],
+  }
+  const mkRow = (poolR, opts = {}) => ({
+    scope: 'a', scope_label: 'A', eth_usd: (poolR * btcUsd) / r, btc_usd: btcUsd, range_state: opts.inRange ? 'in' : poolR < loR ? 'below' : 'above',
+    now_cost_eth_price: 2000, btc_pool_compare: bpc,
+    curve: { eth: 0, usd: 0, positions: [{
+      chain: 'base', pool_address: cbPool, low: loUsd, high: hiUsd, pool: (poolR * btcUsd) / r,
+      in_range: Boolean(opts.inRange), quote: { symbol: 'cbBTC', base: 'cbETH', base_eth: r, usd: btcUsd, low: loR, high: hiR },
+    }] },
+  })
+  const baseKey = `a:${loR}-${hiR}`
+  // Entering near lower bound (0.0352 is within 1% above 0.035).
+  const near = evaluate([mkRow(0.0352, { inRange: true }), total], { update: 'ok', 'a:cost': 'na', [baseKey]: 'in' })
+  assert.equal(near.messages.find((m) => m.kind === 'near')?.title, 'A cbETH/cbBTC 快到区间下沿')
+  assert.ok(near.messages.find((m) => m.kind === 'near')?.message.includes('1 cbETH = 0.035200 cbBTC'))
+  assert.ok(near.messages.find((m) => m.kind === 'near')?.message.includes('全部变成 cbETH'))
+
+  // Falling below range.
+  const t0 = 1_700_000_000_000
+  const below = evaluate([mkRow(0.034), total], near.state, { now: t0 })
+  assert.equal(below.messages.find((m) => m.kind === 'below')?.title, 'A cbETH/cbBTC 跌出区间')
+  assert.ok(below.messages.find((m) => m.kind === 'below')?.message.includes('全部变成了 cbETH'))
+
+  // Out of range for 24h checks btc_pool_compare cleanly.
+  const out24 = evaluate([mkRow(0.034), total], below.state, { now: t0 + 25 * 3600e3 })
+  const m24 = out24.messages.find((m) => m.kind === 'out24')
+  assert.equal(m24?.title, 'A cbETH/cbBTC 出区间已满 25 小时')
+  assert.ok(m24?.message.includes('1 cbETH = 0.034000 cbBTC'))
+  assert.ok(m24?.message.includes('这个仓位现在全是 cbETH') && m24?.message.includes('高过损耗线 25%'))
+
+  // Rising above range turns into cbBTC.
+  const above = evaluate([mkRow(0.039), total], { update: 'ok', 'a:cost': 'na', [baseKey]: 'in' }, { now: t0 })
+  assert.equal(above.messages.find((m) => m.kind === 'above')?.title, 'A cbETH/cbBTC 涨出区间')
+  assert.ok(above.messages.find((m) => m.kind === 'above')?.message.includes('全部变成了 cbBTC'))
+
+  // withLivePrices recovers btc_usd directly from cbETH/cbBTC without multiplying by base_eth twice.
+  const liveCb = withLivePrices([mkRow(0.036, { inRange: true })], { [`base:${cbPool}`]: { tick: 0, price: (2000 * btcUsd) / 77000 } }, 2000)[0]
+  assert.ok(Math.abs(liveCb.btc_usd - 77000) < 0.01)
+})
+
+

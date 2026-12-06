@@ -67,7 +67,8 @@ const isBtcQuote = (sym) => /^(cbBTC|WBTC|kBTC|tBTC|cirBTC)$/i.test(sym ?? '')
 const ethLike = (a) => ALL_TOKENS[a]?.price === 'eth' && ALL_TOKENS[a].decimals === 18
 const usdLike = (a) => ALL_TOKENS[a]?.price === 'usd' && ALL_TOKENS[a].decimals === 6
 const feedCoin = (a) => { const t = ALL_TOKENS[a]; return t?.price.startsWith('feed:') && pNowCurve[t.price] > 0 ? { symbol: t.symbol, decimals: t.decimals, usd: pNowCurve[t.price] } : null }
-const curveOf = (x) => usdCurve(x, { eth: ethLike, usd: usdLike, coin: feedCoin })
+const cbEthBase = (a) => (a === CBETH && pNowCurve?.[CBETH_FEED] > 0 && pNowCurve?.eth > 0 ? { symbol: 'cbETH', ethRatio: pNowCurve[CBETH_FEED] / pNowCurve.eth } : null)
+const curveOf = (x) => usdCurve(x, { eth: ethLike, usd: usdLike, coin: feedCoin, base: cbEthBase })
 const chainOf = (key) => CHAINS[key ?? 'base']
 const valueOf = (asset, raw, prices) => (asset === 'ETH' ? units(raw, 18) * prices.eth : usdOf(asset, raw, prices) ?? 0)
 const r2 = (x) => Math.round(x * 100) / 100
@@ -982,7 +983,7 @@ function ethPrices(keys, invested, interest, value) {
       // order: a WETH/USDC range opened outside the price as an order to buy or sell ETH (lib/curve.mjs orderOf).
       positions: [...c.curves].sort((a, b) => keys.indexOf(a.key) - keys.indexOf(b.key) || Boolean(a.quote) - Boolean(b.quote) || a.low - b.low).map((x) => ({ wallet: label(x.key), low: r2(x.low), high: r2(x.high), pool: r6(x.pool), in_range: x.inRange, pool_address: x.address, tick_lower: x.tickLower, tick_upper: x.tickUpper, L: x.L, sa: x.sa, sb: x.sb, chain: x.chain, invert: x.invert,
         ...(x.order ? { order: x.order } : {}),
-        ...(x.quote ? { scale: x.scale, quote: { symbol: x.quote.symbol, usd: x.quote.usd, low: sig8(x.quote.low), high: sig8(x.quote.high) } } : {}) })),
+        ...(x.quote ? { scale: x.scale, quote: { symbol: x.quote.symbol, ...(x.quote.base ? { base: x.quote.base, base_eth: r6(x.quote.base_eth) } : {}), usd: x.quote.usd, low: sig8(x.quote.low), high: sig8(x.quote.high) } } : {}) })),
     },
   }
 }
