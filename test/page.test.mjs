@@ -92,7 +92,7 @@ test('the page\'s putBackRates, breakEvenMonths, putBackVerdict, underWater and 
         },
       },
     })
-    const pools = [mk('arb', 'CL100', '0xa1'), mk('eth', 'CL50', '0xe1'), mk('base', 'CL100', '0xb1')].slice(0, pick([0, 1, 2, 3]))
+    const pools = [mk('arb', 'CL100', '0xa1'), mk('eth', 'CL50', '0xe1'), mk('base', 'CL100', '0xb1'), mk('op', 'CL100', '0x01'), mk('arc', 'CL50', '0xac')].slice(0, pick([0, 1, 2, 3, 4, 5]))
     const pc = { cost_line: line, pools }
     const cur = pools.length && rand() < 0.6 ? { pr: pick(pools), mode: pick(['staked', 'fee']) } : null
     assert.deepEqual(minePick(pc, { now, current: cur }), pickReenterPool(pc, { now, current: cur }), JSON.stringify({ pc, cur }))
@@ -840,7 +840,7 @@ test('estimateMoveCost, poolTrendTag, and dailyPick evaluate daily rebalance opt
 
   // dailyPick in daily vs steady mode, payback tiers, untracked fallback, stale & stopped guards
   const mkRow = (chain, label, { here = null, stopped = false, stale = false, st, fe }) => ({
-    p: { chain, chain_label: chain === 'eth' ? '以太坊' : chain === 'op' ? 'OP' : 'Base', label, here, stopped, stale },
+    p: { chain, chain_label: chain === 'eth' ? '以太坊' : chain === 'op' ? 'OP' : chain === 'arc' ? 'Arc' : chain === 'arb' ? 'Arbitrum' : 'Base', label, here, stopped, stale },
     st: { now: null, recent: null, median: null, steady: null, ...st },
     fe: { now: null, recent: null, median: null, steady: null, ...fe },
   })
@@ -894,16 +894,22 @@ test('estimateMoveCost, poolTrendTag, and dailyPick evaluate daily rebalance opt
 
   // Untracked top yields topTracked fallback; stale excluded; stopped staked treats curRate=0 & excludes stopped staked cand
   const rEdge = [
-    mkRow('op', 'WBTC CL10', { st: { now: 4.0, steady: 1.0 }, fe: { now: 0.5, steady: 0.5 } }),
+    mkRow('arb', 'WBTC CL10', { st: { now: 4.0, steady: 1.0 }, fe: { now: 0.5, steady: 0.5 } }),
     mkRow('base', 'Stale CL10', { stale: true, st: { now: 9.0, steady: 9.0 }, fe: { now: 9.0, steady: 9.0 } }),
     mkRow('base', 'Stopped CL10', { here: 'staked', stopped: true, st: { now: 5.0, steady: 5.0 }, fe: { now: 1.2, steady: 1.2 } }),
   ]
   const edgePick = dailyPick(rEdge, { mode: 'daily', simUsd: 10000, gas1m })
-  assert.equal(edgePick.top.p.chain, 'op')
+  assert.equal(edgePick.top.p.chain, 'arb')
   assert.equal(edgePick.topTracked.p.label, 'Stopped CL10')
   assert.equal(edgePick.topTracked.mode, 'fee')
   assert.equal(edgePick.curRate, 0)
   assert.equal(edgePick.action, 'switch')
+  // OP and Arc are tracked chains now: a top pool there is its own tracked top.
+  for (const c of ['op', 'arc']) {
+    const pick = dailyPick([mkRow(c, 'WETH/USDC CL100', { st: { now: 4.0, steady: 1.0 }, fe: { now: 0.5, steady: 0.5 } }), ...rEdge.slice(1)], { mode: 'daily', simUsd: 10000, gas1m })
+    assert.equal(pick.top.p.chain, c)
+    assert.equal(pick.topTracked, pick.top, c)
+  }
 })
 
 test('poolFullName, partialHere dailyPick consolidation, and 3.5%+ unified pool width presets', () => {

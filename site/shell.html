@@ -292,7 +292,7 @@
 <div id="dash-root" hidden>
   <div class="site-bar"><span id="site-addrs"></span><button type="button" id="site-add-open" aria-expanded="false" aria-controls="site-add">加地址</button><button type="button" id="site-switch">换地址</button></div>
   <form id="site-add" class="site-add" hidden novalidate>
-    <label for="site-add-addr">新地址（以太坊或 Base 上的钱包）</label>
+    <label for="site-add-addr">新地址（Base、以太坊、OP 或 Arc 上的钱包）</label>
     <input id="site-add-addr" placeholder="0x…" autocomplete="off" autocapitalize="off" spellcheck="false">
     <label for="site-add-name">名字（可选）</label>
     <input id="site-add-name" class="site-add-name" maxlength="16" autocomplete="off">
@@ -304,7 +304,7 @@
   <p id="site-req" class="site-req" role="status" aria-live="polite" hidden></p>
 <!-- DASHBOARD -->
 </div>
-<p class="site-foot">数据全部来自 Base 和以太坊链上，大约每 10 分钟自动更新一次。</p>
+<p class="site-foot">数据全部来自 Base、以太坊、OP 和 Arc 链上，大约每 10 分钟自动更新一次。</p>
 <script>
   (() => {
     const $ = (id) => document.getElementById(id)

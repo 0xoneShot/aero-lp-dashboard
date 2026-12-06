@@ -60,7 +60,7 @@ const symOf = (asset) => (asset === 'ETH' ? 'ETH' : ALL_TOKENS[asset]?.symbol ??
 // just held it" and for transfers between the chains.
 const hodlKey = (asset) => (asset === 'ETH' || asset === WETH ? 'ETH' : ALL_TOKENS[asset]?.canon ?? asset)
 const isAero = (asset) => ALL_TOKENS[asset]?.price === 'aero'
-const isBtc = (asset) => /^(cbBTC|WBTC)$/i.test(ALL_TOKENS[asset]?.symbol ?? '')
+const isBtc = (asset) => /^(cbBTC|WBTC|cirBTC|tBTC)$/i.test(ALL_TOKENS[asset]?.symbol ?? '')
 const isBtcQuote = (sym) => /^(cbBTC|WBTC|kBTC|tBTC|cirBTC)$/i.test(sym ?? '')
 // ETH-like and six-decimal dollar tokens: the pairs whose positions follow the ETH curve. So does ETH
 // against a coin with its own dollar feed (cbBTC), the coin held at today's price as everything else is.
@@ -613,7 +613,7 @@ for (const w of WALLETS) {
       const pair = await pairOf(e.chain, f.npm, f.tokenId, e.chainBlock)
       fees.push({ block: e.block, ts: e.ts, hash: e.hash, tokenId: f.tokenId, token0: pair.token0, token1: pair.token1, amount0: f.amount0, amount1: f.amount1, chain: e.chain })
     }
-    if (e.gas) gas.push({ block: e.block, wei: e.gas })
+    if (e.gas) gas.push({ block: e.block, wei: e.gas, token: chainOf(e.chain).gasToken ?? 'eth' }) // Arc pays gas in USDC (18 decimals)
     for (const x of e.lp) {
       const pair = await pairOf(e.chain, x.npm, x.tokenId, e.chainBlock)
       lpEvents.push({ ...x, ...pair, block: e.block, chainBlock: e.chainBlock, ts: e.ts, hash: e.hash, usd: valueOf(pair.token0, x.amount0, p) + valueOf(pair.token1, x.amount1, p), chain: e.chain })
@@ -682,11 +682,13 @@ function cumulative(keys, b) {
     feeTok[f.token0] = (feeTok[f.token0] ?? 0n) + f.amount0
     feeTok[f.token1] = (feeTok[f.token1] ?? 0n) + f.amount1
   }
-  const gasWei = keys.flatMap((k) => upTo(walletData[k].gas)).reduce((a, g) => a + g.wei, 0n)
+  const gasAll = keys.flatMap((k) => upTo(walletData[k].gas))
+  const gasWei = gasAll.filter((g) => g.token !== 'usd').reduce((a, g) => a + g.wei, 0n)
+  const gasUsdWei = gasAll.filter((g) => g.token === 'usd').reduce((a, g) => a + g.wei, 0n) // dollars, 18 decimals
   // AERO that left (sold, sent) and AERO brought in from outside, for the AERO price step.
   const aeroOutUsd = sum(keys.flatMap((k) => upTo(walletData[k].aeroOut).filter((x) => !within(k, x, x.cls))), (x) => x.usd)
   const aeroInUnits = flows.filter((f) => isAero(f.asset) && big(f.amount) > 0n).reduce((a, f) => a + big(f.amount), 0n)
-  return { invested, hodl, ethHodl, claimed, feeTok, gasWei, aeroOutUsd, aeroInUnits }
+  return { invested, hodl, ethHodl, claimed, feeTok, gasWei, gasUsdWei, aeroOutUsd, aeroInUnits }
 }
 
 function scopeAt(keys, b) {
@@ -1147,7 +1149,7 @@ function poolCompare(keys, myUsd) {
   const judged = (x) => (x.median == null ? -1 : Math.min(x.median, x.recent ?? x.median))
   const byOwn = [...pools].sort((a, b) => Math.max(judged(b.staked), judged(b.fee)) - Math.max(judged(a.staked), judged(a.fee)))
   return { ratio: r6(ratio), width_pct: r6(Math.sqrt(ratio) - 1), default_width: !live.length, fixed_ratio: r6(COMPARE_RATIO), fixed_label: COMPARE_LABEL, cost_line, my_usd: r2(myUsd), gas_1m: gas1mOut(poolCache.gas, pNow.eth), complete, pools, switch: switchTo({
-    pools: byOwn, myUsd, gas: poolCache.gas ?? {}, ethUsd: pNow.eth, tracked: (c) => c in CHAINS, chainLabel: (c) => chainOf(c)?.label ?? c,
+    pools: byOwn, myUsd, gas: poolCache.gas ?? {}, ethUsd: pNow.eth, tracked: (c) => c in CHAINS, chainLabel: (c) => (CHAINS[c] ?? COMPARE_CHAINS[c])?.label ?? c,
     positions: live.map(({ x, usd }) => ({ chain: x.chain ?? 'base', pool: lc(x.pool), staked: x.staked, usd })),
   }) }
 }
@@ -1289,7 +1291,7 @@ for (const sc of SCOPES) {
   const hodlBtcUsd = r2(sum([...n.c.hodl], ([k, a]) => (isBtc(k) ? valueOf(k, a, pNow) : 0)))
   const hodlStable = r2(sum([...n.c.hodl], ([k, a]) => (ALL_TOKENS[k]?.price === 'usd' ? valueOf(k, a, pNow) : 0)))
   const rewards = r2(sum(rows, (r) => r.earn_aero_usd)), fees = r2(sum(rows, (r) => r.earn_fee_usd))
-  const gasEth = units(n.c.gasWei, 18), gasUsd = r2(gasEth * pNow.eth)
+  const gasEth = units(n.c.gasWei, 18), gasUsd = r2(gasEth * pNow.eth + units(n.c.gasUsdWei ?? 0n, 18))
   const pnl = r2(value - invested)
   // What the earned AERO is worth now (held or unclaimed at today's price, sold or sent at the price
   // then) against what it was worth when earned.
@@ -1429,7 +1431,7 @@ for (const w of WALLETS) {
         events.push({ ...base, kind: '兑换', detail: `${g.amount > 0n ? '收到' : '付出'} ${amount}${via}`, usd: r2(Math.abs(valueOf(g.asset, g.amount, p))) })
         continue
       }
-      const other = Object.values(CHAINS).filter((c) => c.key !== e.chain).map((c) => c.label).join('、')
+      const other = g.peerChain ? (chainOf(g.peerChain)?.label ?? g.peerChain) : Object.values(CHAINS).filter((c) => c.key !== e.chain).map((c) => c.label).join('、')
       // On its way, the chain it goes to is not known yet.
       const where = g.pending ? '转出' : g.amount > 0n ? `来自${other}` : `转到${other}`
       const kind = g.crossSwap ? '跨链兑换' : g.amount > 0n ? '跨链转入' : '跨链转出'

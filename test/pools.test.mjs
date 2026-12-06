@@ -288,7 +288,7 @@ test('a better place for the money is said once, again only for another one, and
   assert.deepEqual(k, [])
   ;[k, state, messages] = kinds(sw({ arb: 1.9 }), state)
   assert.deepEqual(k, ['switch'])
-  assert.match(messages[0].message, /只追踪 Base 和以太坊/)
+  assert.match(messages[0].message, /只追踪 Base、以太坊、OP 和 Arc/)
   for (const x of [{ eth: 1.95, arb: 1.9 }, { arb: 2.0, eth: 1.95 }, { eth: 2.1, arb: 2.0 }]) { [k, state] = kinds(sw(x), state); assert.deepEqual(k, [], JSON.stringify(x)) }
   // While pools are still being read: say nothing and keep what was said.
   ;[k] = kinds(sw({ arb: 3, complete: false }), state)

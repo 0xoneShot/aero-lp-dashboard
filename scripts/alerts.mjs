@@ -21,6 +21,8 @@ const STATE = 'data/cache/alerts.json', LAST = 'data/cache/last-summary.json', S
 const RPCS = {
   base: ['https://mainnet.base.org', 'https://base-rpc.publicnode.com', 'https://base.drpc.org'],
   eth: ['https://ethereum-rpc.publicnode.com', 'https://rpc.mevblocker.io', 'https://eth.blockrazor.xyz'],
+  op: ['https://mainnet.optimism.io', 'https://optimism-rpc.publicnode.com', 'https://optimism.drpc.org'],
+  arc: ['https://rpc.mainnet.arc.io', 'https://rpc.quicknode.mainnet.arc.io', 'https://arc.drpc.org'],
 }
 
 // slot0() of one chain's pools, as the page reads them: [{ address, invert, scale }] -> [{ price, tick }],

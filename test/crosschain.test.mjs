@@ -160,3 +160,24 @@ test('shared bridge message IDs pair across chains even below the value floor, a
     assert.ok(pair.every((e) => e.legs[0].cls === 'bridge'))
   }
 })
+
+test('every paired cross-chain transfer records the peer chain on both legs', () => {
+  const U = 10n ** 6n
+  // Same-coin bridge: Base -> OP
+  const sameCoin = [ev('0x70', 'base', 1000, 100, 'usdc-base', -1000n * U), ev('0x71', 'op', 1120, 160, 'usdc-base', 998n * U)]
+  matchCrossChain(sameCoin, canon, dec)
+  assert.deepEqual([sameCoin[0].legs[0].peerChain, sameCoin[1].legs[0].peerChain], ['op', 'base'])
+
+  // Cross-chain swap: OP -> Arc
+  const usd = (g) => (g.asset === 'ETH' ? Number(g.amount > 0n ? g.amount : -g.amount) / 1e18 * 2000 : Number(g.amount > 0n ? g.amount : -g.amount) / 1e6)
+  const swap = [ev('0x72', 'op', 2000, 200, 'ETH', -1n * E), ev('0x73', 'arc', 2060, 230, 'usdc-base', 1990n * U)]
+  matchCrossChain(swap, canon, dec, { usd })
+  assert.deepEqual([swap[0].legs[0].crossSwap, swap[0].legs[0].peerChain, swap[1].legs[0].peerChain], [true, 'arc', 'op'])
+
+  // Hyperlane message-ID match: Arc -> Base
+  const m = '0x' + 'aa'.repeat(32)
+  const msg = [{ ...ev('0x74', 'arc', 3000, 300, 'AERO', -50n * E), bridge: 'Hyperlane', msgOut: [m] },
+    { ...ev('0x75', 'base', 3180, 390, 'AERO', 50n * E), bridge: 'Hyperlane', msgIn: [m] }]
+  matchCrossChain(msg, canon, dec)
+  assert.deepEqual([msg[0].legs[0].peerChain, msg[1].legs[0].peerChain], ['base', 'arc'])
+})

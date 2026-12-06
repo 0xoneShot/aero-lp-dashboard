@@ -147,7 +147,7 @@ async function admit(address) {
     if (code && code !== '0x' && !code.startsWith('0xef0100')) return 'contract'
     if ((await timed(cl.getTransactionCount({ address }))) > 3000) return 'busy'
     const head = Number(await timed(cl.getBlockNumber()))
-    const span = c.key === 'base' ? 200_000 : 7_200 // about 11 hours on Base (0.2 s blocks), a day on Ethereum
+    const span = c.key === 'base' ? 200_000 : c.key === 'op' || c.key === 'arc' ? 43_200 : 7_200 // about 11 hours on Base (0.2 s blocks), a day on OP (2 s), 6 hours on Arc (0.5 s), a day on Ethereum
     const got = await timed(getLogs({ topics: [TOPIC.Transfer, null, '0x' + address.slice(2).padStart(64, '0')], fromBlock: head - span, toBlock: head, urls: c.rpc.logs, onProgress: inTime }))
     if (got.length > 300) return 'busy'
   }

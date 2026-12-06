@@ -79,6 +79,13 @@ test('a pass reads a chain to its safe head; a fresh pass to seconds behind the 
   // would say it was fresh); the hourly pass, which never asks for the latest block, reads on.
   await assert.rejects(headOf(node(500_000, 499_950, 300), eth, true), /minutes old/)
   assert.equal(await headOf(node(500_000, 499_950, 300), eth, false), 499_950)
+  // A chain whose safe head equals latest (Arc) holds back by safeLag, clamped at 0.
+  const arc = { safeTag: 'safe', safeLag: 10 }
+  n = node(500_000, 500_000)
+  assert.equal(await headOf(n, arc, false), 499_990)
+  assert.equal(await headOf(n, arc, true), 499_990)
+  assert.deepEqual(n.asked, ['safe', 'safe'])
+  assert.equal(await headOf(node(4, 4), arc, false), 0)
 })
 
 // src/run.mjs runs the whole pipeline when it is loaded, so no test runs it (test/e2e stands in for it). How it

@@ -11,6 +11,7 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { VERSION } from '../../lib/scan.mjs'
+import { CHAINS } from '../../lib/config.mjs'
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url))
 const UPDATE = here('../../src/update.mjs')
@@ -26,7 +27,7 @@ function workdir({ version = VERSION, scannedTo = 1000, extras = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aero-update-'))
   made.add(dir)
   fs.mkdirSync(path.join(dir, 'data/cache'), { recursive: true })
-  for (const f of ['scan.json', 'scan-eth.json']) fs.writeFileSync(path.join(dir, 'data/cache', f), JSON.stringify({ version, scannedTo, wallets: {}, txs: {} }))
+  for (const f of Object.values(CHAINS).map((c) => path.basename(c.files.scan))) fs.writeFileSync(path.join(dir, 'data/cache', f), JSON.stringify({ version, scannedTo, wallets: {}, txs: {} }))
   fs.writeFileSync(path.join(dir, 'data/cache/alerts.json'), '{"kept":true}')
   if (extras) fs.writeFileSync(path.join(dir, 'data/cache/extras.json'), JSON.stringify({ v: 1, next: { g: 1 }, extras: [{ key: 'x0000abcd', address: X, label: 'added' }], groups: [], inbox: {}, letGo: [], log: [] }))
   return dir
@@ -141,7 +142,7 @@ test('without a finished kept scan of this version on every chain a fresh pass d
     () => workdir({ version: VERSION - 1 }),
     // A chain whose first scan was stopped before it was through: every fresh pass would read its whole history.
     () => workdir({ scannedTo: null }),
-    () => { const d = workdir(); fs.rmSync(path.join(d, 'data/cache/scan-eth.json')); return d },
+    ...Object.values(CHAINS).filter((c) => c.key !== 'base').map((c) => () => { const d = workdir(); fs.rmSync(path.join(d, c.files.scan)); return d }),
     () => { const d = workdir(); fs.rmSync(path.join(d, 'data/cache'), { recursive: true }); return d },
   ]
   // On one's own machine and in the job alike: that one line, and the pipeline never started.

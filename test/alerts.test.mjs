@@ -232,6 +232,17 @@ test('a range on another chain is kept apart and named by its chain', () => {
   assert.equal(state['a:2000-2500'], 'in')
 })
 
+test('ranges on OP and Arc are kept apart and named by their chain', () => {
+  for (const [chain, name] of [['op', 'OP'], ['arc', 'Arc']]) {
+    const both = { ...outage, curve: { ...outage.curve, positions: [outage.curve.positions[0], { ...outage.curve.positions[0], chain, pool_address: '0x00000000000000000000000000000000000000a1', pool: 1900, in_range: false }] } }
+    const { messages, state } = evaluate([both, total], { 'a:2000-2500': 'in', [`a:${chain}:2000-2500`]: 'in', 'a:cost': 'na' })
+    assert.deepEqual(messages.map((m) => [m.key, m.kind]), [[`a:${chain}:2000-2500`, 'below']])
+    assert.ok(messages[0].title.startsWith(`A（${name}） 跌出区间`), messages[0].title)
+    assert.ok(!messages.some((m) => m.message.includes('看板目前只追踪')), messages[0].message)
+    assert.equal(state['a:2000-2500'], 'in')
+  }
+})
+
 test('from the last good data, a range whose chain could not be read waits; the other chain still alerts', () => {
   const ethPos = { ...outage.curve.positions[0], chain: 'eth', pool_address: '0xd661623947ef2ead12d577b47021c167d163b0c5' }
   const both = { ...outage, curve: { ...outage.curve, positions: [outage.curve.positions[0], ethPos] } }
@@ -1247,7 +1258,13 @@ test('reenter alert: withdrawn wallet ETH tracks top pool, gives ±3.5% bounds a
   assert.ok(go.messages[0].message.includes('按成本价 $2,300 算，磨底约'), go.messages[0].message)
   // Untracked chain (Arbitrum): adds the tracking caveat.
   const arb = evaluate([wallet({ chain: 'arb', label: 'CL100' }), total], prev, { now: t0 + 100 * H })
-  assert.ok(arb.messages[0].message.includes('看板目前只追踪 Base 和以太坊上的仓位'), arb.messages[0].message)
+  assert.ok(arb.messages[0].message.includes('看板目前只追踪 Base、以太坊、OP 和 Arc 上的仓位'), arb.messages[0].message)
+  // OP and Arc are tracked: no caveat.
+  for (const chain of ['op', 'arc']) {
+    const r = evaluate([wallet({ chain, label: 'CL100' }), total], prev, { now: t0 + 100 * H })
+    assert.deepEqual(r.messages.map((m) => m.kind), ['reenter'], chain)
+    assert.ok(!r.messages[0].message.includes('看板目前只追踪'), r.messages[0].message)
+  }
   // Emptied wallet (< 0.05 ETH): stays 'na' and never fires.
   const empty = evaluate([wallet({ eth: 0.002 }), total], { 'a:cost': 'na', 'a:reenter': 'wait' }, { now: t0 + 100 * H })
   assert.deepEqual([empty.messages, empty.state['a:reenter']], [[], 'na'])
@@ -1503,7 +1520,7 @@ test('btc_switch alerts on >=15pp steady lead, obeys hysteresis, ignores missing
   // Untracked chain includes tracking reminder.
   const untracked = evaluate([mkBtc({ current: 0.20, eth: 0.20, arb: 0.50, tracked: false }), total], seed)
   assert.equal(untracked.messages.length, 1)
-  assert.match(untracked.messages[0].message, /只追踪 Base 和以太坊/)
+  assert.match(untracked.messages[0].message, /只追踪 Base、以太坊、OP 和 Arc/)
 })
 
 test('btc_under alerts after 3 days below ETH/BTC loss line, re-arms cleanly, and respects outage guards', () => {

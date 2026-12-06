@@ -710,3 +710,257 @@ test('src/run.mjs reads orders as the test above does, and publishes what the pa
     'held: sc.wallets.some((k) => unpricedHeld.has(`${k}:${chain}:${address}`))'])
     assert.ok(run.includes(text), `src/run.mjs no longer says: ${text}`)
 })
+
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { ALL_TOKENS, COMPARE_CHAINS } from '../lib/config.mjs'
+
+test('on OP, xAERO rewards, Hyperlane redeem, Aero adapter vs warp route, and WBTC/tBTC/USD₮0/USDC.e pricing work', () => {
+  const OPC = CHAINS.op, OP_XAERO = OPC.rewardToken, OP_HANDLER = OPC.rewardPayers[1]
+  const OP_LEAF = OPC.bridgeLogs[0].address, OP_MB = OPC.bridgeMsgs.mailbox
+  const DISPATCH = OPC.bridgeLogs[1].topic0, ADAPTER = OPC.bridgeLogs[1].notTopic1
+  const DID = OPC.bridgeMsgs.dispatchId, PID = CHAINS.base.bridgeMsgs.processId
+  const META = '0x0fef9e88a7b76bcdbf451780c6774fe32965ee98'
+  const OP_WBTC = '0x68f180fcce6836688e9084f035309e29bf0a2095'
+  const OP_TBTC = '0x6c84a8f1c29108f47a79964b5fe888d4f4d0de40'
+  const OP_USDCE = '0x7f5c764cbc14f9669b88837ca1490cca17c31607'
+  const OP_USDT0 = '0x01bff41798a0bcf287b996046ca68b395dbc1071'
+  const MSG = '0x' + '5c'.repeat(32), X = 25n * 10n ** 18n
+
+  const op = ledgerOn(OPC, [
+    // xAERO claim paid by OP emissions handler
+    { hash: '0x01', from: WA, logs: [claim(ETH_GAUGE, WA, 1, WA, 5n * 10n ** 18n), transfer(OP_XAERO, ZERO, OP_HANDLER, 5n * 10n ** 18n), transfer(OP_XAERO, OP_HANDLER, WA, 5n * 10n ** 18n)] },
+    // xAERO redeem on OP with ETH messaging fee + DispatchId
+    { hash: '0x02', block: 101, ts: 1000, from: WA, to: OP_LEAF,
+      eth: { [WA]: { delta: '-50000000000000', legs: [{ cp: OP_LEAF, value: '-60000000000000' }, { cp: OP_LEAF, value: '10000000000000' }] } },
+      logs: [transfer(OP_XAERO, WA, ZERO, X), { address: OP_LEAF, topics: [REDEEMED, pad(WA), pad(WA)], data: num(X) }, { address: OP_MB, topics: [DID, MSG], data: '0x' }] },
+    // Aero Hyperlane adapter stays internal; a warp route marks bridge
+    { hash: '0x03', from: WA, logs: [transfer(OPC.usdc, WA, META, 5n), { address: OP_MB, topics: [DISPATCH, pad(ADAPTER), num(8453), pad(EOA)], data: '0x' }] },
+    { hash: '0x04', from: WA, logs: [transfer(OPC.usdc, WA, META, 5n), { address: OP_MB, topics: [DISPATCH, pad(FAKE), num(8453), pad(EOA)], data: '0x' }] },
+    // WBTC, tBTC, USD₮0, USDC.e swaps are all priced with zero warnings
+    { hash: '0x05', from: WA, logs: [transfer(OP_USDCE, WA, META, 1000_000000n), transfer(OP_WBTC, META, WA, 1000000n)] },
+    { hash: '0x06', from: WA, logs: [transfer(OP_USDT0, WA, META, 1000_000000n), transfer(OP_TBTC, META, WA, 10n ** 16n)] },
+  ])
+  const base = ledgerOn(CHAINS.base, [
+    { hash: '0x07', block: 110, ts: 1180, from: EOA, to: BASE_MAILBOX, logs: [
+      { address: BASE_MAILBOX, topics: [PROCESS, num(10), pad(EOA), pad(EOA)], data: '0x' },
+      { address: BASE_MAILBOX, topics: [PID, MSG], data: '0x' },
+      transfer(AERO, ZERO, WA, X),
+    ] },
+  ])
+  assert.deepEqual(legsOf(op, 'a', '0x01'), [`${OP_XAERO.slice(0, 6)}:${5n * 10n ** 18n}:reward`])
+  assert.deepEqual(legsOf(op, 'a', '0x02').sort(), [`${OP_XAERO.slice(0, 6)}:${-X}:bridge`, 'ETH:-60000000000000:internal', 'ETH:10000000000000:internal'].sort())
+  assert.ok(op.a.events.find((e) => e.hash === '0x02').legs.filter((g) => g.asset === 'ETH').every((g) => g.bridgeFee))
+  assert.deepEqual([legsOf(op, 'a', '0x03'), legsOf(op, 'a', '0x04')], [[`${OPC.usdc.slice(0, 6)}:-5:internal`], [`${OPC.usdc.slice(0, 6)}:-5:bridge`]])
+  assert.deepEqual(legsOf(op, 'a', '0x05').sort(), [`${OP_USDCE.slice(0, 6)}:-1000000000:internal`, `${OP_WBTC.slice(0, 6)}:1000000:internal`].sort())
+  assert.deepEqual(legsOf(op, 'a', '0x06').sort(), [`${OP_TBTC.slice(0, 6)}:${10n ** 16n}:internal`, `${OP_USDT0.slice(0, 6)}:-1000000000:internal`].sort())
+  assert.deepEqual(op.a.warnings, [])
+  assert.deepEqual(op.a.unpriced, [])
+
+  const pair = [
+    { ...op.a.events.find((e) => e.hash === '0x02'), chain: 'op' },
+    { ...base.a.events[0], chain: 'base' },
+  ]
+  matchCrossChain(pair, (a) => (a === OP_XAERO ? AERO : a), () => 18)
+  const opLeg = pair[0].legs.find((g) => g.asset === OP_XAERO)
+  assert.deepEqual([opLeg.cls, opLeg.crossSwap, opLeg.peerChain], ['internal', false, 'base'])
+  assert.deepEqual([pair[1].legs[0].cls, pair[1].legs[0].crossSwap, pair[1].legs[0].peerChain], ['internal', false, 'op'])
+})
+
+test('on Arc, assignEth reads native USDC moves straight from EIP-7708 0xffff…fffe logs and never calls trace', async () => {
+  const ARCC = CHAINS.arc, SYS = ARCC.nativeToken.transferLog, ARC_USDC = ARCC.usdc
+  const S = 10n ** 12n, GAS = 2n * 10n ** 15n // $0.002 gas
+  const noTrace = async () => { throw new Error('trace must not be called on Arc') }
+  const mk = (overrides) => ({ hash: '0x1', block: 500, from: WA, to: FAKE, selector: '0x', value: '0', status: 'success', gasCost: String(GAS), logs: [], eth: {}, ...overrides })
+
+  // 1) Plain native send
+  const r1 = mk({ value: String(10_000000n * S), logs: [transfer(SYS, WA, FAKE, 10_000000n * S)] })
+  await assignEth([r1], WA, -(10_000000n * S + GAS), false, noTrace, SYS)
+  assert.deepEqual(r1.eth[WA], { delta: String(-(10_000000n * S + GAS)), legs: [{ cp: FAKE, value: String(-10_000000n * S) }] })
+
+  // 2) ERC-20 0x3600…0000 swap/LP with tx.value === '0' (both 0x3600 and 0xffff…fffe logs present)
+  const r2 = mk({ selector: '0x12345678', value: '0', logs: [transfer(ARC_USDC, WA, FAKE, 25_000000n), transfer(SYS, WA, FAKE, 25_000000n * S)] })
+  await assignEth([r2], WA, -(25_000000n * S + GAS), false, noTrace, SYS)
+  assert.deepEqual(r2.eth[WA], { delta: String(-(25_000000n * S + GAS)), legs: [{ cp: FAKE, value: String(-25_000000n * S) }] })
+
+  // 3) EIP-7702 account (hasCode = true, to === WA, non-empty selector): still no trace
+  const r3 = mk({ from: EOA, to: WA, selector: '0xabcdef01', gasCost: String(GAS), logs: [transfer(SYS, WA, FAKE, 5_000000n * S)] })
+  await assignEth([r3], WA, -5_000000n * S, true, noTrace, SYS)
+  assert.deepEqual(r3.eth[WA], { delta: String(-5_000000n * S), legs: [{ cp: FAKE, value: String(-5_000000n * S) }] })
+
+  // 4) Multiple txs in one block: one sends 10 USDC + gas, another receives 30 USDC
+  const r4a = mk({ hash: '0x4a', logs: [transfer(SYS, WA, FAKE, 10_000000n * S)] })
+  const r4b = mk({ hash: '0x4b', from: EOA, to: FAKE, logs: [transfer(SYS, FAKE, WA, 30_000000n * S)] })
+  await assignEth([r4a, r4b], WA, 20_000000n * S - GAS, false, noTrace, SYS)
+  assert.equal(r4a.eth[WA].delta, String(-(10_000000n * S + GAS)))
+  assert.equal(r4b.eth[WA].delta, String(30_000000n * S))
+
+  // 5) Reverted tx (only gas charged, no system Transfer) & self-transfer (ignored)
+  const r5 = mk({ status: 'reverted', value: String(50_000000n * S), logs: [] })
+  await assignEth([r5], WA, -GAS, false, noTrace, SYS)
+  assert.deepEqual(r5.eth[WA], { delta: String(-GAS), legs: [] })
+  const r6 = mk({ to: WA, value: String(5_000000n * S), logs: [transfer(SYS, WA, WA, 5_000000n * S)] })
+  await assignEth([r6], WA, -GAS, false, noTrace, SYS)
+  assert.deepEqual(r6.eth[WA], { delta: String(-GAS), legs: [] })
+
+  // 6) Unexplained balance change throws with unexplained difference
+  const r7 = mk({ logs: [] })
+  await assert.rejects(
+    assignEth([r7], WA, 7_000000n * S - GAS, false, noTrace, SYS),
+    (e) => e.unexplained === 7_000000n * S,
+  )
+})
+
+test('on Arc, buildLedger books native USDC once in 6 decimals, handles fees/dust/xAERO/WETH/cirBTC, and bridges with Base', () => {
+  const ARCC = CHAINS.arc, SYS = ARCC.nativeToken.transferLog, S = ARCC.nativeToken.scale
+  const ARC_USDC = ARCC.usdc, ARC_WETH = ARCC.weth, ARC_XAERO = ARCC.rewardToken
+  const ARC_CIRBTC = ARCC.btc[0].address, ARC_HANDLER = ARCC.rewardPayers[1]
+  const ARC_LEAF = ARCC.bridgeLogs[0].address, ARC_MB = ARCC.bridgeMsgs.mailbox
+  const DISPATCH = ARCC.bridgeLogs[1].topic0, DID = ARCC.bridgeMsgs.dispatchId, PID = CHAINS.base.bridgeMsgs.processId
+  const META = '0x0fef9e88a7b76bcdbf451780c6774fe32965ee98', CCTP = '0x28b5a0e9c621a5badaa536219b3a228c8168cf5d'
+  const MSG = '0x' + '6d'.repeat(32), X = 30n * 10n ** 18n
+
+  const arc = ledgerOn(ARCC, [
+    // 1) Swap USDC -> WETH with BOTH 0x3600 (6 dec) and 0xffff…fffe (18 dec) logs + rec.eth: booked ONCE as 6-dec USDC, no unpriced warning
+    { hash: '0xa1', from: WA, to: META,
+      eth: { [WA]: { delta: String(-2000_000000n * S), legs: [{ cp: META, value: String(-2000_000000n * S) }] } },
+      logs: [transfer(ARC_USDC, WA, META, 2000_000000n), transfer(SYS, WA, META, 2000_000000n * S), transfer(ARC_WETH, META, WA, 10n ** 18n)] },
+    // 2) LeafVoter Redeemed with native USDC messaging fee -> fee is internal + bridgeFee, xAERO burn is bridge
+    { hash: '0xa2', block: 101, ts: 1000, from: WA, to: ARC_LEAF,
+      eth: { [WA]: { delta: String(-250000n * S), legs: [{ cp: ARC_LEAF, value: String(-250000n * S) }] } },
+      logs: [transfer(ARC_XAERO, WA, ZERO, X), transfer(SYS, WA, ARC_LEAF, 250000n * S),
+        { address: ARC_LEAF, topics: [REDEEMED, pad(WA), pad(WA)], data: num(X) },
+        { address: ARC_MB, topics: [DID, MSG], data: '0x' }] },
+    // 3) Hyperlane token bridge with <$10 USDC messaging fee -> fee is internal + bridgeFee
+    { hash: '0xa3', from: WA,
+      eth: { [WA]: { delta: String(-1_500000n * S), legs: [{ cp: FAKE, value: String(-1_500000n * S) }] } },
+      logs: [transfer(ARC_WETH, WA, FAKE, 10n ** 18n), transfer(SYS, WA, FAKE, 1_500000n * S),
+        { address: ARC_MB, topics: [DISPATCH, pad(FAKE), num(8453), pad(EOA)], data: '0x' }] },
+    // 4) Dust rule: <$5 incoming native USDC from unknown contract is non-review; >=$5 or outgoing <$5 is review
+    { hash: '0xa4', from: EOA, to: FAKE, eth: { [WA]: { delta: String(4_999999n * S), legs: [{ cp: FAKE, value: String(4_999999n * S) }] } }, logs: [transfer(SYS, FAKE, WA, 4_999999n * S)] },
+    { hash: '0xa5', from: EOA, to: FAKE, eth: { [WA]: { delta: String(5_000000n * S), legs: [{ cp: FAKE, value: String(5_000000n * S) }] } }, logs: [transfer(SYS, FAKE, WA, 5_000000n * S)] },
+    { hash: '0xa6', from: WA, to: FAKE, eth: { [WA]: { delta: String(-1_000000n * S), legs: [{ cp: FAKE, value: String(-1_000000n * S) }] } }, logs: [transfer(SYS, WA, FAKE, 1_000000n * S)] },
+    // 5) xAERO reward claim from Arc emissions handler
+    { hash: '0xa7', from: WA, logs: [claim(ETH_GAUGE, WA, 2, WA, 8n * 10n ** 18n), transfer(ARC_XAERO, ZERO, ARC_HANDLER, 8n * 10n ** 18n), transfer(ARC_XAERO, ARC_HANDLER, WA, 8n * 10n ** 18n)] },
+    // 6) CCTP USDC bridge arrival on Arc (booked via native USDC leg)
+    { hash: '0xa8', block: 108, ts: 2120, from: EOA, to: CCTP,
+      eth: { [WA]: { delta: String(999_000000n * S), legs: [{ cp: CCTP, value: String(999_000000n * S) }] } },
+      logs: [transfer(ARC_USDC, ZERO, WA, 999_000000n), transfer(SYS, ZERO, WA, 999_000000n * S), { address: CCTP, topics: [TOPIC.Transfer], data: '0x' }] },
+    // 7) WETH <-> cirBTC swap on Arc
+    { hash: '0xa9', from: WA, logs: [transfer(ARC_WETH, WA, META, 10n ** 18n), transfer(ARC_CIRBTC, META, WA, 2500000n)] },
+  ])
+  const base = ledgerOn(CHAINS.base, [
+    // Arrival of Arc xAERO -> Base AERO
+    { hash: '0xb1', block: 110, ts: 1180, from: EOA, to: BASE_MAILBOX, logs: [
+      { address: BASE_MAILBOX, topics: [PROCESS, num(5042), pad(EOA), pad(EOA)], data: '0x' },
+      { address: BASE_MAILBOX, topics: [PID, MSG], data: '0x' },
+      transfer(AERO, ZERO, WA, X),
+    ] },
+    // Departure of Base USDC -> Arc USDC via CCTP
+    { hash: '0xb2', block: 120, ts: 2000, from: WA, to: '0x28b5a0e9c621a5badaa536219b3a228c8168cf5d', logs: [
+      transfer(USDC, WA, ZERO, 1000_000000n),
+      { address: '0x28b5a0e9c621a5badaa536219b3a228c8168cf5d', topics: [TOPIC.Transfer], data: '0x' },
+    ] },
+  ])
+  assert.deepEqual(legsOf(arc, 'a', '0xa1').sort(), ['0x128c:1000000000000000000:internal', '0x3600:-2000000000:internal'].sort())
+  assert.deepEqual(legsOf(arc, 'a', '0xa2').sort(), [`${ARC_XAERO.slice(0, 6)}:${-X}:bridge`, '0x3600:-250000:internal'].sort())
+  assert.equal(arc.a.events.find((e) => e.hash === '0xa2').legs.find((g) => g.asset === ARC_USDC).bridgeFee, true)
+  assert.deepEqual(legsOf(arc, 'a', '0xa3').sort(), ['0x128c:-1000000000000000000:bridge', '0x3600:-1500000:internal'].sort())
+  assert.equal(arc.a.events.find((e) => e.hash === '0xa3').legs.find((g) => g.asset === ARC_USDC).bridgeFee, true)
+  assert.deepEqual(legsOf(arc, 'a', '0xa4'), ['0x3600:4999999:transfer'])
+  assert.equal(arc.a.events.find((e) => e.hash === '0xa4').review, false)
+  assert.deepEqual(legsOf(arc, 'a', '0xa5'), ['0x3600:5000000:transfer:review'])
+  assert.deepEqual(legsOf(arc, 'a', '0xa6'), ['0x3600:-1000000:transfer:review'])
+  assert.deepEqual(legsOf(arc, 'a', '0xa7'), [`${ARC_XAERO.slice(0, 6)}:${8n * 10n ** 18n}:reward`])
+  assert.deepEqual(legsOf(arc, 'a', '0xa8'), ['0x3600:999000000:bridge'])
+  assert.deepEqual(legsOf(arc, 'a', '0xa9').sort(), ['0x128c:-1000000000000000000:internal', '0x171a:2500000:internal'].sort())
+  assert.deepEqual(arc.a.warnings, [])
+  assert.deepEqual(arc.a.unpriced, [])
+
+  // Cross-chain match: xAERO redeem (Arc -> Base) & USDC bridge (Base -> Arc)
+  const all = [...arc.a.events.map((e) => ({ ...e, chain: 'arc' })), ...base.a.events.map((e) => ({ ...e, chain: 'base' }))]
+  const canon = (a) => ALL_TOKENS[a]?.canon ?? a
+  const dec = (a) => ALL_TOKENS[a]?.decimals ?? 18
+  matchCrossChain(all, canon, dec)
+  const redeemArc = all.find((e) => e.hash === '0xa2').legs.find((g) => g.asset === ARC_XAERO)
+  const redeemBase = all.find((e) => e.hash === '0xb1').legs[0]
+  assert.deepEqual([redeemArc.cls, redeemArc.crossSwap, redeemArc.peerChain], ['internal', false, 'base'])
+  assert.deepEqual([redeemBase.cls, redeemBase.crossSwap, redeemBase.peerChain], ['internal', false, 'arc'])
+  const usdcBase = all.find((e) => e.hash === '0xb2').legs[0]
+  const usdcArc = all.find((e) => e.hash === '0xa8').legs[0]
+  assert.deepEqual([usdcBase.cls, usdcBase.crossSwap, usdcBase.peerChain], ['internal', false, 'arc'])
+  assert.deepEqual([usdcArc.cls, usdcArc.crossSwap, usdcArc.peerChain], ['internal', false, 'base'])
+})
+
+test('on Arc, snapshot reads native USDC from eth_getBalance / 1e12 with no ETH key and skips balanceOf on 0x3600…0000', () => {
+  const snapUrl = fileURLToPath(new URL('../lib/snapshot.mjs', import.meta.url))
+  const cfgUrl = fileURLToPath(new URL('../lib/config.mjs', import.meta.url))
+  const script = `
+    const calls = []
+    const ARC_USDC = '0x3600000000000000000000000000000000000000'
+    const ARC_WETH = '0x128cc466b61f542da60c70e3aa11c10e19b84edb'
+    const ARC_CIRBTC = '0x171a4217b86a807a64eb94757db6849fb4bdbaa0'
+    const hex32 = (n) => '0x' + BigInt(n).toString(16).padStart(64, '0')
+    globalThis.fetch = async (_url, init) => {
+      const body = JSON.parse(init.body), list = Array.isArray(body) ? body : [body]
+      const res = list.map((r) => {
+        if (r.method === 'eth_getBalance') {
+          calls.push(['eth_getBalance', r.params[0].toLowerCase()])
+          return { jsonrpc: '2.0', id: r.id, result: '0x' + (123_456789n * 10n ** 12n + 500_000_000_000n).toString(16) }
+        }
+        if (r.method === 'eth_call') {
+          const to = r.params[0].to.toLowerCase()
+          calls.push(['eth_call', to])
+          const val = to === ARC_WETH ? 2n * 10n ** 18n : to === ARC_CIRBTC ? 50000000n : 0n
+          return { jsonrpc: '2.0', id: r.id, result: hex32(val) }
+        }
+        return { jsonrpc: '2.0', id: r.id, error: { code: -32601, message: 'unexpected ' + r.method } }
+      })
+      return new Response(JSON.stringify(Array.isArray(body) ? res : res[0]), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    const { snapshot } = await import(${JSON.stringify(snapUrl)})
+    const { CHAINS } = await import(${JSON.stringify(cfgUrl)})
+    const s = await snapshot({ address: ${JSON.stringify(WA)} }, [], 34801000, [], CHAINS.arc)
+    const balances = Object.fromEntries(Object.entries(s.balances).map(([k, v]) => [k, v.toString()]))
+    console.log(JSON.stringify({ balances, calls }))
+  `
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: { PATH: process.env.PATH, AERO_CONFIG: '{"wallets":[]}' }, encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  const { balances, calls } = JSON.parse(r.stdout)
+  assert.equal('ETH' in balances, false)
+  assert.equal(balances['0x3600000000000000000000000000000000000000'], '123456789')
+  assert.equal(balances['0x128cc466b61f542da60c70e3aa11c10e19b84edb'], String(2n * 10n ** 18n))
+  assert.equal(balances['0x171a4217b86a807a64eb94757db6849fb4bdbaa0'], '50000000')
+  assert.equal(balances['0x20077cc0d5e385a0fe9c91bbc7dc744f51559307'], '0')
+  assert.ok(!calls.some(([m, to]) => m === 'eth_call' && to === '0x3600000000000000000000000000000000000000'))
+})
+
+test('CHAINS, COMPARE_CHAINS, ALL_TOKENS, and price FEEDS stay consistent and preserve prices.json sources', () => {
+  const chains = Object.values(CHAINS)
+  assert.deepEqual(Object.keys(CHAINS), ['base', 'eth', 'op', 'arc'])
+  assert.ok(!('op' in COMPARE_CHAINS) && !('arc' in COMPARE_CHAINS))
+  assert.equal(new Set(chains.map((c) => c.key)).size, chains.length)
+  assert.equal(new Set(chains.map((c) => c.id)).size, chains.length)
+  assert.equal(new Set(chains.map((c) => c.files.scan)).size, chains.length)
+  assert.equal(new Set(chains.map((c) => c.files.timeline)).size, chains.length)
+  for (const k of Object.keys(CHAINS)) assert.equal(k in COMPARE_CHAINS, false)
+
+  // Shared token addresses across chains must agree on decimals and price source.
+  const seen = new Map()
+  for (const c of chains) {
+    for (const [addr, meta] of Object.entries(c.tokens)) {
+      if (seen.has(addr)) {
+        const prev = seen.get(addr)
+        assert.equal(meta.decimals, prev.decimals, `${c.key} ${addr} decimals`)
+        assert.equal(meta.price, prev.price, `${c.key} ${addr} price`)
+      } else seen.set(addr, meta)
+    }
+  }
+
+  // No new Chainlink feed: entries introduced outside Base's 3 feeds (preserves data/cache/prices.json SOURCES).
+  const baseFeeds = [...new Set(Object.values(CHAINS.base.tokens).map((t) => t.price).filter((p) => p.startsWith('feed:')))]
+  const allFeeds = [...new Set(Object.values(ALL_TOKENS).map((t) => t.price).filter((p) => p.startsWith('feed:')))]
+  assert.equal(baseFeeds.length, 3)
+  assert.deepEqual(allFeeds, baseFeeds)
+})
+

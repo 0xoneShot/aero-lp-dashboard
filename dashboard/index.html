@@ -488,7 +488,7 @@
   const REENTER = { spread: 0.8, holdMs: 72 * 3600e3, rearmSpread: 0.4, split: 0.4, inRange: 0.7, drag: 0.03 };
   const UNDER = { holdMs: 72 * 3600e3 };
   const SWITCH_GAP = 0.3;
-  const TRACKED_CHAINS = new Set(['base', 'eth']);
+  const TRACKED_CHAINS = new Set(['base', 'eth', 'op', 'arc']);
   const isTrackedChain = (c) => TRACKED_CHAINS.has(c ?? 'base');
   const eligiblePool = (p) => Boolean(p?.fixed && !p.stale && !(p.missing_hours > 0) && (p.days == null || p.days >= 7));
   function putBackRates(poolRow, costLine) {
@@ -665,7 +665,7 @@
     if (col.median != null && (col.recent == null || col.recent >= col.median * 0.85)) return { kind: 'solid', label: '持续稳健' };
     return null;
   }
-  function dailyPick(rowsData, { mode = 'daily', simUsd = 0, simLossRate = null, from = null, gas1m = null, trackedChains = ['base', 'eth'] } = {}) {
+  function dailyPick(rowsData, { mode = 'daily', simUsd = 0, simLossRate = null, from = null, gas1m = null, trackedChains = ['base', 'eth', 'op', 'arc'] } = {}) {
     if (!rowsData?.length) return null;
     const rateOf = (col) => (!col ? null : mode === 'steady' ? col.steady : (col.now != null ? col.now : col.steady));
     const synth = rowsData.filter((r) => r.p?.here).map((r) => ({ chain: r.p.chain, label: r.p.label, mode: r.p.here === 'staked' ? 'staked' : 'fee', usd: simUsd }));
@@ -1856,7 +1856,7 @@
         !p.days ? '补齐中' : p.days < days ? `${p.days}天` : null,
         p.days && p.missing_hours ? '补齐中' : null,
         isDefaultWidth && fx.in_range_72h != null ? `72h在区间 ${Math.round(fx.in_range_72h * 100)}%` : null,
-        p.chain !== 'base' && p.chain !== 'eth' ? '未追踪链' : null,
+        !isTrackedChain(p.chain) ? '未追踪链' : null,
       ].filter(Boolean);
       head.append(el('span', 'lp-cell-sub', subParts.join(' · ')));
       if (p.stale && p.last_sample) head.append(el('span', 'lp-cell-sub', `停在 ${mdHm(p.last_sample)}`));
@@ -1949,9 +1949,11 @@
   const RPCS = {
     base: ['https://mainnet.base.org', 'https://base-rpc.publicnode.com', 'https://base.drpc.org'],
     eth: ['https://ethereum-rpc.publicnode.com', 'https://rpc.mevblocker.io', 'https://eth.blockrazor.xyz'],
+    op: ['https://mainnet.optimism.io', 'https://optimism-rpc.publicnode.com', 'https://optimism.drpc.org'],
+    arc: ['https://rpc.mainnet.arc.io', 'https://rpc.quicknode.mainnet.arc.io', 'https://arc.drpc.org'],
   };
-  const CHAIN_NAMES = { eth: '以太坊' };
-  const EXPLORERS = { base: 'https://basescan.org', eth: 'https://etherscan.io' };
+  const CHAIN_NAMES = { eth: '以太坊', op: 'OP', arc: 'Arc' };
+  const EXPLORERS = { base: 'https://basescan.org', eth: 'https://etherscan.io', op: 'https://optimistic.etherscan.io', arc: 'https://explorer.arc.io' };
   const LIVE_EVERY = 15000, LIVE_STALE = 120000;
   // noNews: the data (its as_of) a refresh brought nothing newer than, and until when the header says so (the
   // button below): only beside that very data, so it goes the moment newer data is drawn.
