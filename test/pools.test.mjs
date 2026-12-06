@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { dollarsPerL, poolQuote, dollarsPerLQuote, poolStats, samplePools, sampleBtcPools, readPoolCache, SAMPLE_VERSION, blockFinder, ethVol, ethBtcVol, rangeLoss, lineRun } from '../lib/pools.mjs'
+import { dollarsPerL, poolQuote, dollarsPerLQuote, poolStats, samplePools, sampleBtcPools, discoverBtcPools, readPoolCache, SAMPLE_VERSION, blockFinder, ethVol, ethBtcVol, rangeLoss, lineRun } from '../lib/pools.mjs'
 import { cstDay } from '../lib/time.mjs'
 import { usdCurve, amountsAtUsd } from '../lib/curve.mjs'
 import { evaluate } from '../lib/alerts.mjs'
@@ -494,9 +494,9 @@ test('sampleBtcPools discovers multi-token BTC pools across chains, records btc 
   assert.equal(cache.pools[`base:${P2}`].wethFirst, false)
 })
 
-test('poolStats recent uses 24h hourly median and now uses 3h effective liquidity with 3x JIT & 12x empty-tick fee caps', () => {
+test('poolStats recent uses 24h hourly median and now uses 3h effective liquidity with 6h fee window and caps', () => {
   const nowTs = T0 + 6 * 86400 + 600
-  // 1. Inject 3 spike intervals (100x growth) in the last 24h: median recent stays at 1.0 / 0.5.
+  // 1. Inject 3 spike intervals (100x growth) inside the last 6h: median recent stays at 1.0 / 0.5, now.fee uses 6h window with 6x cap.
   const spiked = pool({ hours: 24 * 6 })
   const ts = Object.keys(spiked.samples).map(Number).sort((a, b) => a - b)
   const orig = pool({ hours: 24 * 6 }).samples
@@ -516,8 +516,8 @@ test('poolStats recent uses 24h hourly median and now uses 3h effective liquidit
   const sr = poolStats(spiked, { ratio: 1.12, nowTs })
   assert.ok(near(sr.recent.staked, 1, 1e-6), `recent.staked=${sr.recent.staked}`)
   assert.ok(near(sr.recent.fee, 0.5, 1e-6), `recent.fee=${sr.recent.fee}`)
-  // The 3 spike intervals are capped at 12x median fee rate instead of inflating now.fee to 13x.
-  assert.ok(near(sr.now.fee, 0.5 * (21 + 3 * 12) / 24, 1e-4), `spiked now.fee=${sr.now.fee}`)
+  // The 3 spike intervals in the 6h window are capped at 6x median fee rate.
+  assert.ok(near(sr.now.fee, 0.5 * (3 + 3 * 6) / 6, 1e-4), `spiked now.fee=${sr.now.fee}`)
 
   // 2. A 1-tick bot spike on the latest snapshot alone (+20x staked wall, or 20x both) is rejected by sBase/lBase.
   const oneTick = pool({ hours: 24 * 5 })
@@ -529,11 +529,11 @@ test('poolStats recent uses 24h hourly median and now uses 3h effective liquidit
   const sb = poolStats(oneTick, { ratio: 1.12, nowTs: T0 + 5 * 86400 + 600 })
   assert.ok(near(sb.now.staked, 1, 1e-4), `1-tick wall now.staked=${sb.now.staked}`)
   assert.ok(near(sb.now.fee, 0.5, 1e-4), `1-tick wall now.fee=${sb.now.fee}`)
-  // Even if unstaked liquidity also spikes 20x at the latest snapshot, now.fee stays within ~4% instead of crashing 20x.
+  // Even if unstaked liquidity also spikes 20x at the latest snapshot, now.fee stays constrained by 6h window and 3x lMed.
   lastBot.liq = (BigInt(lastBot.liq) + (BigInt(oneTick.samples[tsBot.at(-2)].liq) - BigInt(oneTick.samples[tsBot.at(-2)].staked)) * 19n).toString()
   const sb2 = poolStats(oneTick, { ratio: 1.12, nowTs: T0 + 5 * 86400 + 600 })
   assert.ok(near(sb2.now.staked, 1, 1e-4), `20x all now.staked=${sb2.now.staked}`)
-  assert.ok(near(sb2.now.fee, 0.5 * (23 + 1.95) / 24, 1e-4), `20x all now.fee=${sb2.now.fee}`)
+  assert.ok(near(sb2.now.fee, 0.5 * (5 + 1.95) / 6, 1e-4), `20x all now.fee=${sb2.now.fee}`)
 
   // 3. When real liquidity doubles and stays doubled for 2 full hours (newest 3 samples, constant emissions & 24h fee USD), now.staked and now.fee halve.
   const doubled = pool({ hours: 24 * 5 })
@@ -547,10 +547,8 @@ test('poolStats recent uses 24h hourly median and now uses 3h effective liquidit
     const dfg1 = BigInt(orig2[ts2[i]].fg1) - BigInt(orig2[ts2[i - 1]].fg1)
     cur.staked = (BigInt(orig2[ts2[i]].staked) * 2n).toString()
     cur.liq = (BigInt(orig2[ts2[i]].liq) * 2n).toString()
-    // Half the per-L reward growth with the same emissions -> sEff = 2x.
     cur.rg = (BigInt(prev.rg) + drg / 2n).toString()
     cur.share = (BigInt(prev.share) + dsh).toString()
-    // Keep fee USD per hour constant as lEff grows: (1.5x on first transition hour, 2x on the next two).
     const scaleNum = i === ts2.length - 3 ? 2n : 1n, scaleDen = i === ts2.length - 3 ? 3n : 2n
     cur.fg0 = (BigInt(prev.fg0) + (dfg0 * scaleNum) / scaleDen).toString()
     cur.fg1 = (BigInt(prev.fg1) + (dfg1 * scaleNum) / scaleDen).toString()
@@ -574,20 +572,40 @@ test('poolStats recent uses 24h hourly median and now uses 3h effective liquidit
   assert.ok(near(st3.now.staked, 3, 1e-4), `now.staked=${st3.now.staked}`)
   assert.ok(near(st3.recent.staked, 1, 1e-6), `recent.staked=${st3.recent.staked}`)
 
-  // 5. 20x unstaked JIT liquidity spike in the last 24h is capped at 3 * lMed per interval for now.fee.
+  // 5. 20x unstaked JIT liquidity spike: capped at 3 * lMed inside 6h window, and cools out once older than 6h.
+  const jitCool = pool({ hours: 24 * 5 })
+  const ts4Cool = Object.keys(jitCool.samples).map(Number).sort((a, b) => a - b)
+  jitCool.samples[ts4Cool[ts4Cool.length - 10]].liq = (BigInt(jitCool.samples[ts4Cool[ts4Cool.length - 10]].liq) * 39n).toString()
+  assert.ok(near(poolStats(jitCool, { ratio: 1.12, nowTs: T0 + 5 * 86400 + 600 }).now.fee, 0.5, 1e-4))
   const jit = pool({ hours: 24 * 5 })
   const ts4 = Object.keys(jit.samples).map(Number).sort((a, b) => a - b)
-  // Sample i = ts4.length - 10 at 39x gives lMid = (1 + 39)/2 = 20x on its two adjacent intervals: (22*1 + 2*3)/24.
-  jit.samples[ts4[ts4.length - 10]].liq = (BigInt(jit.samples[ts4[ts4.length - 10]].liq) * 39n).toString()
+  // Sample ts4.length - 5 creates spikes at -4h and -3h (inside 6h window, outside newest-3h lBase).
+  jit.samples[ts4[ts4.length - 5]].liq = (BigInt(jit.samples[ts4[ts4.length - 5]].liq) * 39n).toString()
   const sj = poolStats(jit, { ratio: 1.12, nowTs: T0 + 5 * 86400 + 600 })
-  assert.ok(near(sj.now.fee, 0.5 * (22 + 6) / 24, 1e-4), `now.fee=${sj.now.fee}`)
+  assert.ok(near(sj.now.fee, 0.5 * (4 + 6) / 6, 1e-4), `in-window jit now.fee=${sj.now.fee}`)
 
-  // 6. Empty-tick spike hour (Base cbBTC / OP WBTC pattern): huge 1-tick wall lMid + 100x feePerL while sEff drops 10x.
+  // 6. Empty-tick spike hour: cools off once >6h ago, and stays constrained within 6h window.
+  const emptyCool = pool({ hours: 24 * 5 })
+  const ts5Cool = Object.keys(emptyCool.samples).map(Number).sort((a, b) => a - b)
+  const orig5Cool = pool({ hours: 24 * 5 }).samples
+  const idxCool = ts5Cool.length - 10
+  emptyCool.samples[ts5Cool[idxCool - 1]].staked = (BigInt(orig5Cool[ts5Cool[idxCool - 1]].staked) * 30n).toString()
+  emptyCool.samples[ts5Cool[idxCool - 1]].liq = (BigInt(orig5Cool[ts5Cool[idxCool - 1]].liq) * 30n).toString()
+  const drg5c = BigInt(orig5Cool[ts5Cool[idxCool]].rg) - BigInt(orig5Cool[ts5Cool[idxCool - 1]].rg)
+  const dfg0_5c = BigInt(orig5Cool[ts5Cool[idxCool]].fg0) - BigInt(orig5Cool[ts5Cool[idxCool - 1]].fg0)
+  const dfg1_5c = BigInt(orig5Cool[ts5Cool[idxCool]].fg1) - BigInt(orig5Cool[ts5Cool[idxCool - 1]].fg1)
+  for (let i = idxCool; i < ts5Cool.length; i++) {
+    emptyCool.samples[ts5Cool[i]].rg = (BigInt(orig5Cool[ts5Cool[i]].rg) + drg5c * 9n).toString()
+    emptyCool.samples[ts5Cool[i]].fg0 = (BigInt(orig5Cool[ts5Cool[i]].fg0) + dfg0_5c * 99n).toString()
+    emptyCool.samples[ts5Cool[i]].fg1 = (BigInt(orig5Cool[ts5Cool[i]].fg1) + dfg1_5c * 99n).toString()
+  }
+  const seCool = poolStats(emptyCool, { ratio: 1.12, nowTs: T0 + 5 * 86400 + 600 })
+  assert.ok(near(seCool.now.fee, 0.5, 1e-4), `cooled empty-tick now.fee=${seCool.now.fee}`)
+
   const emptyTick = pool({ hours: 24 * 5 })
   const ts5 = Object.keys(emptyTick.samples).map(Number).sort((a, b) => a - b)
   const orig5 = pool({ hours: 24 * 5 }).samples
-  const idx = ts5.length - 10
-  // Staked & liq sit on a 30x 1-tick wall at the hour's start, then drop back while price crossed an empty tick (10x dg, 100x feePerL).
+  const idx = ts5.length - 3
   emptyTick.samples[ts5[idx - 1]].staked = (BigInt(orig5[ts5[idx - 1]].staked) * 30n).toString()
   emptyTick.samples[ts5[idx - 1]].liq = (BigInt(orig5[ts5[idx - 1]].liq) * 30n).toString()
   const drg5 = BigInt(orig5[ts5[idx]].rg) - BigInt(orig5[ts5[idx - 1]].rg)
@@ -599,8 +617,8 @@ test('poolStats recent uses 24h hourly median and now uses 3h effective liquidit
     emptyTick.samples[ts5[i]].fg1 = (BigInt(orig5[ts5[i]].fg1) + dfg1_5 * 99n).toString()
   }
   const se = poolStats(emptyTick, { ratio: 1.12, nowTs: T0 + 5 * 86400 + 600 })
-  // Without lEff + 12x cap this fabricated >6x phantom fees; with both it stays well below 2x steady rate.
-  assert.ok(se.now.fee < 0.5 * 1.6, `empty-tick now.fee=${se.now.fee}`)
+  // Without lEff + 6x cap in the 6h window this fabricated ~30x phantom fees; with both it stays at ~2.075x (1.0375).
+  assert.ok(near(se.now.fee, 0.5 * (4 + 2.45 + 6) / 6, 1e-4) && se.now.fee < 0.5 * 2.2, `in-window empty-tick now.fee=${se.now.fee}`)
   assert.ok(near(se.recent.fee, 0.5, 1e-6), `empty-tick recent.fee=${se.recent.fee}`)
 
   // 7. A large unsettled balance followed by a sudden staked jump never produces negative hourly or now rates.
@@ -613,4 +631,114 @@ test('poolStats recent uses 24h hourly median and now uses 3h effective liquidit
   b6.staked = (BigInt(b6.staked) * 10n).toString()
   const sn = poolStats(negGuard, { ratio: 1.12, nowTs: T0 + 5 * 86400 + 600 })
   assert.ok(sn.now.staked >= 0 && sn.recent.staked >= 0, `negGuard staked: now=${sn.now.staked} recent=${sn.recent.staked}`)
+})
+
+test('poolStats 6h fee cooldown rejects 8-10h old bursts, falls back to 24h when <3h unstaked, and exports exact eff for width/capital rescaling', () => {
+  const nowTs = T0 + 6 * 86400 + 600
+  // 1. Spike 8-10h ago (indices ts.length - 11 .. -9) cools back to 0.5 while 1h within 6h reflects fresh rate.
+  const burst = pool({ hours: 24 * 6 })
+  const ts = Object.keys(burst.samples).map(Number).sort((a, b) => a - b)
+  const orig = pool({ hours: 24 * 6 }).samples
+  let fg0Off = 0n, fg1Off = 0n
+  for (let i = 1; i < ts.length; i++) {
+    const mult = i >= ts.length - 11 && i <= ts.length - 9 ? 19n : 0n
+    fg0Off += (BigInt(orig[ts[i]].fg0) - BigInt(orig[ts[i - 1]].fg0)) * mult
+    fg1Off += (BigInt(orig[ts[i]].fg1) - BigInt(orig[ts[i - 1]].fg1)) * mult
+    burst.samples[ts[i]].fg0 = (BigInt(orig[ts[i]].fg0) + fg0Off).toString()
+    burst.samples[ts[i]].fg1 = (BigInt(orig[ts[i]].fg1) + fg1Off).toString()
+  }
+  assert.ok(near(poolStats(burst, { ratio: 1.12, nowTs }).now.fee, 0.5, 1e-4))
+
+  // 2. Fallback to 24h when recent 6h has < 3h of unstaked liquidity: lBase becomes staked (0.9x), and a spike at -10h (20x -> 12x cap) shows 24h window was used.
+  const thin6 = pool({ hours: 24 * 6 })
+  const tsThin = Object.keys(thin6.samples).map(Number).sort((a, b) => a - b)
+  const origThin = pool({ hours: 24 * 6 }).samples
+  let f0 = 0n, f1 = 0n
+  for (let i = 1; i < tsThin.length; i++) {
+    const mult = i === tsThin.length - 10 ? 19n : 0n
+    f0 += (BigInt(origThin[tsThin[i]].fg0) - BigInt(origThin[tsThin[i - 1]].fg0)) * mult
+    f1 += (BigInt(origThin[tsThin[i]].fg1) - BigInt(origThin[tsThin[i - 1]].fg1)) * mult
+    thin6.samples[tsThin[i]].fg0 = (BigInt(origThin[tsThin[i]].fg0) + f0).toString()
+    thin6.samples[tsThin[i]].fg1 = (BigInt(origThin[tsThin[i]].fg1) + f1).toString()
+  }
+  for (let i = tsThin.length - 5; i < tsThin.length; i++) thin6.samples[tsThin[i]].liq = thin6.samples[tsThin[i]].staked
+  const fb = poolStats(thin6, { ratio: 1.12, nowTs })
+  assert.ok(fb.now.fee > 0.7 && near(fb.now.fee, 0.5 * ((18 + 0.95 + 12) / 20) / 0.9, 1e-4), `24h fallback now.fee=${fb.now.fee}`)
+
+  // 3. Exact eff identity: rescaling from (r0, m0) to arbitrary (r1, m1) matches re-running poolStats at (r1, m1).
+  const e = pool({ hours: 24 * 5 })
+  const r0 = 1.035 / 0.965, r1 = 1.12 / 0.88, m0 = 20000, m1 = 50000, inS0 = 8000, inP0 = 12000
+  const s0 = poolStats(e, { ratio: r0, myUsd: m0, inStakedUsd: inS0, inPoolUsd: inP0, nowTs: T0 + 5 * 86400 + 600 })
+  const perLScale = (r) => 1 - r ** -0.25, k = perLScale(r1) / perLScale(r0)
+  // Keep physical liquidity of held position equal across widths when calling poolStats directly at r1:
+  const s1 = poolStats(e, { ratio: r1, myUsd: m1, inStakedUsd: inS0 * k, inPoolUsd: inP0 * k, nowTs: T0 + 5 * 86400 + 600 })
+  const simRate = (rate, eff, mode, myUsd0, simUsd, rat0, rat1) => {
+    const kk = perLScale(rat1) / perLScale(rat0)
+    const effUsd = mode === 'fee' ? eff.fee_usd : eff.staked_usd
+    const denom0 = mode === 'fee' ? eff.denom_fee_usd : eff.denom_staked_usd
+    const already = Math.max(0, myUsd0 - Math.max(0, denom0 - effUsd))
+    const add = Math.max(0, simUsd - already * kk)
+    return rate * (denom0 / (effUsd * kk + add))
+  }
+  assert.ok(near(simRate(s0.now.staked, s0.eff, 'staked', m0, m0, r0, r0), s0.now.staked, 1e-12))
+  assert.ok(near(simRate(s0.now.staked, s0.eff, 'staked', m0, m1, r0, r1), s1.now.staked, 1e-6), `staked rescale: ${simRate(s0.now.staked, s0.eff, 'staked', m0, m1, r0, r1)} vs ${s1.now.staked}`)
+  assert.ok(near(simRate(s0.now.fee, s0.eff, 'fee', m0, m1, r0, r1), s1.now.fee, 1e-6), `fee rescale: ${simRate(s0.now.fee, s0.eff, 'fee', m0, m1, r0, r1)} vs ${s1.now.fee}`)
+})
+
+test('discoverBtcPools and sampleBtcPools support custom base tokens (cbETH/cbBTC) and Arc cirBTC using baseUsd', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cbeth-btc-')), file = path.join(dir, 'btc-pools.json')
+  const CBETH = '0x2ae3f1ec7f1f5012cfeab0185bfc7aa3cf0dec22'
+  const CBBTC = '0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf'
+  const CIRBTC = '0x171a4217b86a807a64eb94757db6849fb4bdbaa0'
+  const P_CB = '0x00000000000000000000000000000000000000c1'
+  const P_CIR = '0x00000000000000000000000000000000000000c2'
+  const headTs = T0 + 10 * HOUR
+  const mkClient = (poolAddr, baseAddr, quoteAddr) => ({
+    getGasPrice: async () => 2n * 10n ** 9n,
+    readContract: async ({ functionName }) => { assert.equal(functionName, 'tickSpacings'); return [10] },
+    multicall: async ({ contracts }) => {
+      const fn = contracts[0].functionName
+      if (fn === 'getPool') {
+        return contracts.map((c) => (c.args[0] === baseAddr && c.args[1] === quoteAddr && c.args[2] === 10 ? poolAddr : '0x0000000000000000000000000000000000000000'))
+      }
+      if (fn === 'gauge') {
+        assert.equal(contracts[2].address, baseAddr)
+        assert.equal(contracts[3].address, quoteAddr)
+        return ['0x00000000000000000000000000000000000000a9', baseAddr, 10n ** 18n, 50_000_000n]
+      }
+      if (fn === 'voter') return ['0x00000000000000000000000000000000000000cc']
+      return [[123n * 2n ** 90n], 10n, 9n, 1n, 2n, 3n, 50n, 40n].map((result) => ({ status: 'success', result }))
+    },
+  })
+  const baseChain = { key: 'base', weth: W, btc: [{ address: CBBTC, symbol: 'cbBTC', decimals: 8, base: { address: CBETH, symbol: 'cbETH', decimals: 18 } }], compare: { factory: '0xf' } }
+  const arcChain = { key: 'arc', weth: '0x128cc466b61f542da60c70e3aa11c10e19b84edb', btc: [{ address: CIRBTC, symbol: 'cirBTC', decimals: 8 }], gasToken: 'usd', compare: { factory: '0xf' } }
+  const discCb = await discoverBtcPools(mkClient(P_CB, CBETH, CBBTC), baseChain, 100)
+  assert.equal(discCb[0].baseSymbol, 'cbETH')
+  assert.equal(discCb[0].baseToken, CBETH)
+  const blockAt = async (t) => ({ block: (t - T0) / 2, ts: t })
+  const pmap = async (xs, _n, f) => { for (const x of xs) await f(x) }
+  const { cache, errors } = await sampleBtcPools({
+    chains: [
+      { chain: baseChain, client: mkClient(P_CB, CBETH, CBBTC), head: 90000, headTs, blockAt },
+      { chain: arcChain, client: mkClient(P_CIR, arcChain.weth, CIRBTC), head: 90000, headTs, blockAt },
+    ],
+    priceAt: async () => ({ aero: 0.5, eth: 2100, btc: 70000, cbeth: 2310 }),
+    file, maxNew: 2, pmap,
+  })
+  assert.deepEqual(errors, [])
+  assert.equal(cache.pools[`base:${P_CB}`].baseSymbol, 'cbETH')
+  assert.equal(cache.pools[`base:${P_CB}`].baseToken, CBETH)
+  assert.equal(cache.pools[`base:${P_CB}`].samples[headTs].baseUsd, 2310)
+  assert.equal(cache.pools[`arc:${P_CIR}`].quoteSymbol, 'cirBTC')
+  assert.equal(cache.pools[`arc:${P_CIR}`].baseSymbol, undefined)
+
+  // Verify poolStats uses baseUsd rather than eth when valuing cbETH/cbBTC fees & staked perL.
+  const cbPool = btcPool({ P: 0.033, eth: 2100, btc: 70000 })
+  const baseUsd = 2310
+  for (const s of Object.values(cbPool.samples)) s.baseUsd = baseUsd
+  const expectedPerL = dollarsPerLQuote(0.033, 1.05 / 0.95, baseUsd, 70000, 8)
+  const wrongPerL = dollarsPerLQuote(0.033, 1.05 / 0.95, 2100, 70000, 8)
+  // btcPool constructed rg/fees assuming eth = 2100, so with baseUsd = 2310 staked scales by wrongPerL / expectedPerL.
+  const stCb = poolStats(cbPool, { ratio: 1.05 / 0.95, nowTs: T0 + 5 * 86400 + 600 })
+  assert.ok(near(stCb.staked.median, 0.4 * (wrongPerL / expectedPerL), 1e-4), `staked.median=${stCb.staked.median}`)
 })

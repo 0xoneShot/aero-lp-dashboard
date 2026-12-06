@@ -1583,3 +1583,113 @@ test('withLivePrices handles optional 4th btc price and cost alerts mention BTC 
   assert.ok(!noBtc.messages[0].message.includes('BTC'), noBtc.messages[0].message)
 })
 
+test('BTC-quote out24 is judged against btc_pool_compare for rate verdict without dollar re-centre bounds', () => {
+  const poolAddr = '0xbb5507daae822ba89c4da61bbfdf4b49a1666bac'
+  const mkBtcOut = ({ rate = 0.4, line = 0.25, stopped = false, here = 'staked', withBpc = true, ratio = 0.035, lowQ = 0.0285, highQ = 0.032, sym = 'cbBTC' } = {}) => ({
+    scope: 'a', scope_label: 'A', eth_usd: 2200, btc_usd: 70000, range_state: ratio < lowQ ? 'below' : 'above', now_cost_eth_price: 2000,
+    curve: {
+      eth: 0, usd: 0,
+      positions: [{
+        wallet: 'A', chain: 'base', pool_address: poolAddr,
+        low: lowQ * 70000, high: highQ * 70000, pool: ratio * 70000, in_range: false,
+        quote: { symbol: sym, usd: 70000, low: lowQ, high: highQ },
+      }],
+    },
+    ...(withBpc ? {
+      btc_pool_compare: {
+        cost_line: { days: 7, vol: 0.19, rate: line },
+        pools: [{
+          chain: 'base', chain_label: 'Base', label: `${sym} CL10`, pool_address: poolAddr, here, stopped,
+          fixed: {
+            staked: { median: stopped ? null : rate, recent: stopped ? null : rate },
+            fee: { median: 0.15, recent: 0.15 },
+          },
+        }],
+      },
+    } : {}),
+  })
+  const runBtcOut = (opts) => {
+    let prev = null, msgs = []
+    for (const [r, h] of [[0.03, 0], [opts.ratio ?? 0.035, 1], [opts.ratio ?? 0.035, 25]]) {
+      const e = evaluate([mkBtcOut({ ...opts, ratio: r }), total], prev, { now: h * 3600e3 })
+      prev = e.state; msgs = e.messages
+    }
+    return msgs.find((m) => m.kind === 'out24')
+  }
+
+  // Above and below both emit rate verdict without ETH wait notice or dollar bounds.
+  const moveUp = runBtcOut({ rate: 0.4, line: 0.25, ratio: 0.035, sym: 'cirBTC' })
+  assert.ok(moveUp.title.includes('WETH/cirBTC'), moveUp.title)
+  assert.ok(moveUp.message.includes('平常 40%，高过损耗线 25%。') && !moveUp.message.includes('重挂'), moveUp.message)
+
+  const moveDown = runBtcOut({ rate: 0.4, line: 0.25, ratio: 0.025 })
+  assert.ok(moveDown.message.includes('平常 40%，高过损耗线 25%。') && !moveDown.message.includes('重挂'), moveDown.message)
+
+  const under = runBtcOut({ rate: 0.15, line: 0.25, ratio: 0.025 })
+  assert.ok(under.message.endsWith('平常 15%，已经低于损耗线 25%，放回去不划算。'), under.message)
+
+  const stopped = runBtcOut({ stopped: true })
+  assert.ok(stopped.message.endsWith('不赚利息。看板表格里这个池子的质押奖励已停。'), stopped.message)
+
+  const plain = runBtcOut({ withBpc: false })
+  assert.ok(plain.message.endsWith('不赚利息。') && !plain.message.includes('平常'), plain.message)
+})
+
+test('stopped alert fires once for staked stopped USDC/BTC pools, skips unstaked/stale/quiet/outages, and re-arms cleanly', () => {
+  const usdcAddr = '0x00000000000000000000000000000000000000u1'
+  const btcAddr = '0x00000000000000000000000000000000000000b1'
+  const mkSummary = ({ uHere = 'staked', uStopped = true, uStale = false, uFee = 0.65, bHere = null, bStopped = false, bFee = 0.35, scope = 'a', label = 'A', added = false } = {}) => ({
+    scope, scope_label: label, added, eth_usd: 2200, range_state: 'in', now_cost_eth_price: 2000,
+    curve: { positions: [] },
+    pool_compare: {
+      pools: [{ chain: 'base', chain_label: 'Base', label: 'CL50', pool_address: usdcAddr, here: uHere, stopped: uStopped, stale: uStale,
+        fixed: { staked: { median: uStopped ? null : 1.5 }, fee: { now: uFee, median: 0.4, recent: 0.5 } } }],
+    },
+    ...(bHere ? {
+      btc_pool_compare: {
+        pools: [{ chain: 'eth', chain_label: '以太坊', label: 'WBTC CL10', pool_address: btcAddr, here: bHere, stopped: bStopped, stale: false,
+          fixed: { staked: { median: bStopped ? null : 0.4 }, fee: { now: bFee, median: 0.2 } } }],
+      },
+    } : {}),
+  })
+  const seed = { 'a:cost': 'na', 'a:stopped': 'none', update: 'ok' }
+
+  // 1. Staked + stopped fires once with fee rate hint.
+  const fired = evaluate([mkSummary(), total], seed)
+  assert.deepEqual(fired.messages.map((m) => [m.key, m.kind]), [['a:stopped', 'stopped']])
+  assert.ok(fired.messages[0].title.includes('Base CL50 质押奖励已停'), fired.messages[0].title)
+  assert.ok(fired.messages[0].message.includes('不质押手续费约 65%'), fired.messages[0].message)
+  assert.equal(fired.state['a:stopped'], `base:${usdcAddr}`)
+
+  // 2. Repeated hour stays deduped.
+  const dup = evaluate([mkSummary(), total], fired.state)
+  assert.equal(dup.messages.length, 0)
+  assert.equal(dup.state['a:stopped'], `base:${usdcAddr}`)
+
+  // 3. Stale pool keeps state without firing fresh or re-arming.
+  const stale = evaluate([mkSummary({ uStale: true }), total], fired.state)
+  assert.equal(stale.messages.length, 0)
+  assert.equal(stale.state['a:stopped'], `base:${usdcAddr}`)
+  assert.equal(evaluate([mkSummary({ uStale: true }), total], seed).messages.length, 0)
+
+  // 4. Unstaked is ignored and clears armed state; resuming also clears armed state -> subsequent stop alerts again.
+  const unstaked = evaluate([mkSummary({ uHere: 'unstaked' }), total], fired.state)
+  assert.deepEqual([unstaked.messages, unstaked.state['a:stopped']], [[], 'none'])
+  const resumed = evaluate([mkSummary({ uStopped: false }), total], fired.state)
+  assert.deepEqual([resumed.messages, resumed.state['a:stopped']], [[], 'none'])
+  const again = evaluate([mkSummary(), total], resumed.state)
+  assert.equal(again.messages.length, 1)
+
+  // 5. Multiple stopped staked pools (USDC + ETH/BTC) batch into one alert.
+  const multi = evaluate([mkSummary({ bHere: 'staked', bStopped: true }), total], seed)
+  assert.equal(multi.messages.length, 1)
+  assert.ok(multi.messages[0].title.includes('2 个持仓池质押奖励已停'), multi.messages[0].title)
+  assert.ok(multi.messages[0].message.includes('以太坊 WBTC CL10') && multi.messages[0].message.includes('35%'), multi.messages[0].message)
+
+  // 6. Suppressed on first run, quiet newcomer, lastGood, and noPrices.
+  assert.equal(evaluate([mkSummary(), total], null).messages.length, 0)
+  assert.equal(evaluate([mkSummary({ uStopped: false }), mkSummary({ scope: 'x1', label: '新', added: true }), total], seed).messages.length, 0)
+  assert.equal(evaluate([mkSummary(), total], seed, { lastGood: true }).messages.length, 0)
+  assert.equal(evaluate([mkSummary(), total], seed, { noPrices: true }).messages.length, 0)
+})
+

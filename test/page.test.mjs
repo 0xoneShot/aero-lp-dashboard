@@ -613,22 +613,25 @@ test('unpriced token notice is red while held and muted once cleared', () => {
   })
 })
 
-test('range helper simplifies to ETH/USDC and ETH/BTC, migrates legacy ids, keeps flipped bounds symmetric, and computes swap amounts', () => {
+test('range helper includes cbeth-cbbtc, supports spacingOverride and baseSym units, migrates legacy ids, keeps flipped bounds symmetric, and computes swap amounts', () => {
   const { HELPER_PAIRS, migrateHelperId, calcHelperRange, fmtHelperNum } = pageFn('helper', '({ HELPER_PAIRS, migrateHelperId, calcHelperRange, fmtHelperNum })')
-  assert.deepEqual(HELPER_PAIRS.map((p) => p.id), ['eth-usdc', 'eth-btc'])
+  assert.deepEqual(HELPER_PAIRS.map((p) => p.id), ['eth-usdc', 'eth-btc', 'cbeth-cbbtc'])
   assert.equal(migrateHelperId('base-usdc'), 'eth-usdc')
   assert.equal(migrateHelperId('eth-usdc'), 'eth-usdc')
   assert.equal(migrateHelperId('base-cbbtc'), 'eth-btc')
   assert.equal(migrateHelperId('eth-wbtc'), 'eth-btc')
   assert.equal(migrateHelperId('eth-btc'), 'eth-btc')
+  assert.equal(migrateHelperId('cbeth-cbbtc'), 'cbeth-cbbtc')
   assert.equal(migrateHelperId('unknown'), null)
-  const sampleP = { 'eth-usdc': 2000, 'eth-btc': 0.03 }
+  const sampleP = { 'eth-usdc': 2000, 'eth-btc': 0.03, 'cbeth-cbbtc': 0.032 }
   for (const p of HELPER_PAIRS) {
-    const P = sampleP[p.id]
+    const P = sampleP[p.id], baseSym = p.base || 'ETH'
     for (const w of [3.5, 5, 10, 12]) {
       for (const flip of [false, true]) {
         const r = calcHelperRange(p, P, w, flip, 10)
         assert.ok(r, `${p.id} ±${w}% flip=${flip}`)
+        assert.equal(r.baseSym, baseSym)
+        assert.equal(r.sp, p.spacing)
         assert.ok(r.tLo % p.spacing === 0 && r.tHi % p.spacing === 0)
         assert.ok(r.tLo < r.tHi)
         assert.ok(r.pLo < r.P && r.P < r.pHi)
@@ -638,7 +641,7 @@ test('range helper simplifies to ETH/USDC and ETH/BTC, migrates legacy ids, keep
         assert.ok(Math.abs(Math.abs(r.pctLo) - w) <= stepPct / 2 + 0.05, `${p.id} pctLo=${r.pctLo} for ±${w}%`)
         assert.ok(Math.abs(r.pctHi - w) <= stepPct / 2 + 0.05, `${p.id} pctHi=${r.pctHi} for ±${w}%`)
         assert.ok(Math.abs((flip ? 1 / P : P) - r.dispNow) < 1e-12)
-        assert.equal(r.unit, flip ? `ETH / ${p.quote}` : `${p.quote} / ETH`)
+        assert.equal(r.unit, flip ? `${baseSym} / ${p.quote}` : `${p.quote} / ${baseSym}`)
         assert.ok(r.ethShare > 0.45 && r.ethShare < 0.55)
         assert.ok(Math.abs(r.swap.keepEth + r.swap.swapEth - 10) < 1e-12)
         assert.ok(Math.abs(r.swap.getQuote - r.swap.swapEth * r.P) < 1e-9)
@@ -650,6 +653,16 @@ test('range helper simplifies to ETH/USDC and ETH/BTC, migrates legacy ids, keep
     const tiny = calcHelperRange(p, P, 0.05, false, 0)
     assert.ok(tiny && tiny.tLo < tiny.tHi && tiny.swap === null)
   }
+  // Custom spacingOverride aligns ticks to clicked pool spacing (e.g. CL1 / CL50 / CL100).
+  const cl1 = calcHelperRange(HELPER_PAIRS[1], 0.03, 5, false, 0, 1)
+  assert.equal(cl1.sp, 1)
+  assert.ok(cl1.tLo % 1 === 0 && cl1.tHi % 1 === 0)
+  const cl50 = calcHelperRange(HELPER_PAIRS[1], 0.03, 5, false, 0, 50)
+  assert.equal(cl50.sp, 50)
+  assert.ok(cl50.tLo % 50 === 0 && cl50.tHi % 50 === 0)
+  const cl100 = calcHelperRange(HELPER_PAIRS[0], 2000, 3.5, false, 0, 100)
+  assert.equal(cl100.sp, 100)
+  assert.ok(cl100.tLo % 100 === 0 && cl100.tHi % 100 === 0)
   assert.equal(calcHelperRange(HELPER_PAIRS[0], 0, 5), null)
   assert.equal(calcHelperRange(HELPER_PAIRS[0], 2000, 100), null)
 })
@@ -713,5 +726,86 @@ test('outsideText and hodlSub display wallet and benchmark BTC cleanly alongside
     hodlSub({ hodl_usd: 15000, hodl_eth: 2.5, hodl_btc: 0.05, hodl_btc_usd: 3500, hodl_rest_usd: 10000 }),
     '原币现值 $15,000（2.5 ETH + 0.05 BTC + $6,500 其他）',
   )
+})
+
+test('outVerdict judges BTC-quote ranges against btc_pool_compare in parity with lib/alerts.mjs out24', () => {
+  const outVerdict = pageFn(['putback', 'outline'], 'outVerdict')
+  const bPool = '0xbb5507daae822ba89c4da61bbfdf4b49a1666bac'
+  const mkBtcWallet = (scope, label, { usual, line = 0.25, stopped = false, sym = 'cirBTC', withBpc = true } = {}) => {
+    const pos = {
+      wallet: label, chain: 'base', pool_address: bPool, low: 1995, high: 2240, pool: 2450, in_range: false,
+      quote: { symbol: sym, usd: 70000, low: 0.0285, high: 0.032 },
+    }
+    return {
+      scope, scope_label: label, eth_usd: 2450, btc_usd: 70000, now_cost_eth_price: null,
+      curve: { eth: 0, usd: 0, positions: [pos] },
+      ...(withBpc ? {
+        btc_pool_compare: {
+          cost_line: { days: 7, vol: 0.19, rate: line },
+          pools: [{
+            chain: 'base', pool_address: bPool, label: `cbETH/${sym} CL10`, stopped,
+            fixed: { staked: { median: stopped ? null : usual, recent: stopped ? null : usual }, fee: { median: 0.1, recent: 0.1 } },
+          }],
+        },
+      } : {}),
+    }
+  }
+  const cases = [
+    { usual: 0.4, line: 0.25, sym: 'cirBTC', want: 'move' },
+    { usual: 0.15, line: 0.25, sym: 'cbBTC', want: 'under' },
+    { usual: null, stopped: true, sym: 'cbBTC', want: 'stopped' },
+    { withBpc: false, sym: 'cbBTC', want: 'plain' },
+  ]
+  for (const c of cases) {
+    const w = mkBtcWallet('a', '甲', c)
+    const tot = { scope: 'total', scope_label: '合计', eth_usd: 2450, curve: { eth: 0, usd: 0, positions: w.curve.positions.map((p) => ({ ...p })) } }
+    const vOwn = outVerdict([w, tot], w, w.curve.positions[0], T_OUT)
+    const vTot = outVerdict([w, tot], tot, tot.curve.positions[0], T_OUT)
+    assert.deepEqual(vTot, vOwn)
+    assert.equal(vOwn.kind, c.want)
+    if (c.want === 'move') assert.equal(vOwn.spacing, 10)
+    const prev = { update: 'ok', 'a:cost': 'na', 'a:0.0285-0.032': 'above', 'a:0.0285-0.032:out': String(T0) }
+    const m = evaluate([w, tot], prev, { now: T_OUT }).messages.find((x) => x.kind === 'out24')
+    assert.ok(m, JSON.stringify(c))
+    assert.equal(m.message.includes('高过损耗线'), vOwn.kind === 'move')
+    assert.equal(m.message.includes('放回去不划算'), vOwn.kind === 'under')
+    assert.equal(m.message.includes('质押奖励已停'), vOwn.kind === 'stopped')
+    assert.ok(!m.message.includes('重挂'))
+  }
+})
+
+test('sim functions (perLScale, rangeLossRate, simPoolRate, selfDilutionShare, samePoolAdvice) behave accurately', () => {
+  const { perLScale, rangeLossRate, simPoolRate, selfDilutionShare, samePoolAdvice } = pageFn(
+    'sim',
+    '({ perLScale, rangeLossRate, simPoolRate, selfDilutionShare, samePoolAdvice })',
+  )
+  const r0 = 1.035 / 0.965, r1 = 1.12 / 0.88
+  assert.ok(Math.abs(perLScale(r0) - (1 - r0 ** -0.25)) < 1e-12)
+  assert.equal(perLScale(1), 0)
+  assert.ok(Math.abs(rangeLossRate(0.6, r0) - 0.36 / (8 * (1 - r0 ** -0.25))) < 1e-12)
+  assert.equal(rangeLossRate(null, r0), null)
+
+  const eff = { staked_usd: 100000, fee_usd: 200000, denom_staked_usd: 110000, denom_fee_usd: 210000 }
+  // Exact identity at (ratio0, myUsd0).
+  assert.equal(simPoolRate(1.5, eff, 'staked', { ratio0: r0, ratio: r0, myUsd0: 10000, simUsd: 10000 }), 1.5)
+  // Doubling capital dilutes further; widening a shallow pool dilutes less than linear 1/k while without eff falls back to rate / k.
+  const k = perLScale(r1) / perLScale(r0)
+  assert.ok(simPoolRate(1.5, eff, 'staked', { ratio0: r0, ratio: r0, myUsd0: 10000, simUsd: 30000 }) < 1.5)
+  assert.ok(simPoolRate(1.5, eff, 'staked', { ratio0: r0, ratio: r1, myUsd0: 10000, simUsd: 10000 }) > 1.5 / k)
+  assert.ok(Math.abs(simPoolRate(1.5, null, 'staked', { ratio0: r0, ratio: r1, myUsd0: 10000, simUsd: 30000 }) - 1.5 / k) < 1e-12)
+  assert.equal(simPoolRate(null, eff, 'staked', { ratio0: r0, ratio: r1, myUsd0: 10000, simUsd: 10000 }), null)
+
+  // selfDilutionShare identifies shallow pools cleanly and respects zero/missing eff.
+  const shallow = { staked_usd: 10000, denom_staked_usd: 15000 }
+  assert.ok(Math.abs(selfDilutionShare(shallow, 'staked', { ratio0: r0, ratio: r0, myUsd0: 5000, simUsd: 10000 }) - 0.5) < 1e-12)
+  assert.equal(selfDilutionShare(shallow, 'staked', { ratio0: r0, ratio: r0, myUsd0: 5000, simUsd: 0 }), 0)
+  assert.equal(selfDilutionShare(null, 'staked', { ratio0: r0, ratio: r0, myUsd0: 5000, simUsd: 10000 }), null)
+
+  // samePoolAdvice distinguishes stopped, action (now+24h or 7d), watch (now-only spike), and null.
+  assert.equal(samePoolAdvice({ stopped: true, fixed: { staked: { median: null }, fee: { now: 0.4 } } }, 'staked', 0.15).kind, 'stopped')
+  assert.equal(samePoolAdvice({ stopped: true, fixed: { staked: { median: null, now: null }, fee: { median: 0.4, now: 0.4 } } }, 'fee', 0.15), null)
+  assert.equal(samePoolAdvice({ fixed: { staked: { now: 1.0, recent: 1.0, median: 1.0 }, fee: { now: 1.5, recent: 1.3, median: 0.9 } } }, 'staked', 0.2).kind, 'action')
+  assert.equal(samePoolAdvice({ fixed: { staked: { now: 1.0, recent: 1.0, median: 1.0 }, fee: { now: 1.4, recent: 1.0, median: 0.9 } } }, 'staked', 0.2).kind, 'watch')
+  assert.equal(samePoolAdvice({ fixed: { staked: { now: 1.0, recent: 1.0, median: 1.0 }, fee: { now: 1.1, recent: 1.0, median: 1.0 } } }, 'staked', 0.2), null)
 })
 
