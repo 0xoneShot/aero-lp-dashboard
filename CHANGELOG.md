@@ -1,5 +1,12 @@
 # 更新日志
 
+## 1.27.0 — 2026-12-06
+
+- 新增 **池子宽度与资金规模试算器**（`#pools-sim`）：在「哪个池子利息高」卡片支持切换预设宽度（`ETH/USDC` ±3.5%/5%/8%/12%、`ETH/BTC` ±3%/5%/8%/12%）、投入资金规模（`当前` / `$3K` / `$10K` / `$30K`）与排序方式（按稳健 / 按当前），利用后台导出的 `eff`（`staked_usd`、`fee_usd` 及带摊薄参考池）精确重算摊薄后年化、同步重算对应宽度损耗线与预计日收益（`≈ $X/天`），在自身资金占比 ≥ 15% 时标出「浅池·摊薄 N%」，并在同池质押更划算时标出 `+质押息`；支持点击行直接带入对应币对、宽度与池档位（`spacingOverride`）打开区间计算器（`dashboard/index.html`、`lib/pools.mjs`、`src/run.mjs`、`test/page.test.mjs`、`test/pools.test.mjs`）。
+- 新增 **BTC 计价池扩展覆盖**：将 Base `cbETH/cbBTC CL10`（按 Chainlink `CBETH_FEED` 美元估值）与 Arc `WETH/cirBTC` 纳入 BTC 池发现、实时采价、实盘持仓识别与对比；`ethBtcVol` 优先选用 `WETH/BTC` 池计算汇率波动以免受 `cbETH` 质押汇率漂移影响；区间计算器同步支持 `cbETH / cbBTC` 与对应基础代币计价单位切换及当前区间评价（`#helper-eval`）（`lib/config.mjs`、`lib/pools.mjs`、`src/run.mjs`、`dashboard/index.html`）。
+- 优化 **`now.fee` 当前手续费窗口**：将不质押当前手续费年化从 24 小时改为近 6 小时窗口（单小时正速率异常按 `6×` 中位数封顶），波动退潮后更快回落；当近 6 小时内存在未质押流动性的时间不足 3 小时时自动退回 24 小时窗口（`12×` 封顶），并统一页面同池建议（`samePoolAdvice`）与推荐视图（`lib/pools.mjs`、`dashboard/index.html`、`test/pools.test.mjs`）。
+- 新增 **停发奖励告警与 BTC 出界分级**：为 `lib/alerts.mjs` 增加质押中 USDC/BTC 池连续 ≥ 3 小时 0 奖励排放（`:stopped`）提醒并提示同池不质押手续费参考；BTC 计价持仓出界提醒（`out24`）改为直接查询 `btc_pool_compare` 计算净年化结论，页面与提醒共用一致的判断逻辑（`lib/alerts.mjs`、`dashboard/index.html`、`test/alerts.test.mjs`、`test/page.test.mjs`、`README.md`）。
+
 ## 1.26.3 — 2026-12-05
 
 - 修复：**当前**年化（`now`）改用近 3 小时有效流动性中位数（`sEff` / `lEff`）代替单时刻快照 `stakedLiquidity`/`liquidity`，消除 Base 等链上单刻度做市机器人在整点瞬间挂撤大单导致「当前」年化暴涨暴跌数倍甚至十几倍的失真，同时保留 2 小时内响应真实流动性变化的灵敏度（`lib/pools.mjs`、`test/pools.test.mjs`、`README.md`、`dashboard/index.html`）。
