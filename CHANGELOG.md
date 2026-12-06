@@ -1,5 +1,11 @@
 # 更新日志
 
+## 1.30.0 — 2026-12-06
+
+- 新增 **Optimism (`op`) 与 Arc (`arc`) 全链路钱包追踪**（自北京时间 `2026-12-06 00:00` 起）：将两条链从 `COMPARE_CHAINS` 升级至 `CHAINS`，覆盖区块扫描、账本分类、日终快照、HODL/ETH 曲线与盈亏核算、跨链配对（新增 `peerChain` 精确标注来源/去向链名）、15 秒实时价格刷新、手机提醒、区块浏览器链接及网页加地址准入（`lib/config.mjs`、`lib/rpc.mjs`、`lib/crosschain.mjs`、`src/run.mjs`、`lib/alerts.mjs`、`scripts/alerts.mjs`、`scripts/requests.mjs`、`dashboard/index.html`、`site/shell.html`、`README.md`）。
+- 适配 **OP Stack 与 Arc 链原生机制**：OP 接入 `viem/chains` `optimism` 以计入 `l1Fee` 并配置 `freshSecs: 20` 与 `freshLogs` 网关，支持 `xAERO` 奖励/Hyperlane 赎回及 `WBTC`/`tBTC`/`USD₮0`/`USDC.e` 计价；Arc 适配 `safeLag: 10` 与原生 USDC gas（`gasToken: 'usd'`、`chain.nativeToken`），由 EIP-7708 系统日志 `0xffff…fffe` 直接对账原生 USDC 变动而不依赖 trace，账本与快照按 6 位 `0x3600…0000` 单次入账不重复计值，同时复用 Base 既有 `BTC_FEED` 保持 `prices.json` 缓存源不变（`lib/fresh.mjs`、`lib/scan.mjs`、`lib/ledger.mjs`、`lib/snapshot.mjs`）。
+- 补充 OP、Arc 原生 USDC `assignEth`/`buildLedger`/`snapshot`、`safeLag`、`peerChain` 及配置/缓存源一致性测试，并同步更新页面与 E2E 测试（`test/synthetic.test.mjs`、`test/fresh.test.mjs`、`test/crosschain.test.mjs`、`test/alerts.test.mjs`、`test/page.test.mjs`、`test/pools.test.mjs`、`test/e2e/update.test.mjs`）。
+
 ## 1.29.0 — 2026-12-06
 
 - 统一 **池子试算宽度至策略口径**（`±3.5% / ±5% / ±8% / ±10% / ±12%`），移除不符合策略最低下限的 `±3%` 选项，并同步更新本地持久化宽度校验（`dashboard/index.html`、`test/page.test.mjs`、`README.md`）。
