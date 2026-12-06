@@ -32,9 +32,8 @@
   .lp-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   .lp-card-eth { font-family: var(--font-anthropic-serif); font-size: 16px; white-space: nowrap; }
 
-  .lp-decide { display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+  .lp-decide { display: flex; flex-direction: column; gap: 6px; font-size: 13px; padding-top: 10px; border-top: 1px solid var(--color-border-line); }
   .lp-decide b { font-weight: 600; }
-  .lp-decide .lp-run { font-size: 12px; color: var(--color-fg-muted); margin-top: -6px; }
   .lp-state { font-size: 14px; }
   .lp-ranges { display: flex; flex-direction: column; gap: 12px; }
   .lp-range-head { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; }
@@ -47,7 +46,7 @@
   .lp-seg { position: absolute; top: 0; bottom: 0; border-radius: 4px; }
   .lp-now { position: absolute; top: -5px; bottom: -5px; width: 2px; margin-left: -1px; border-radius: 4px; background: var(--color-fg); }
   .lp-range-sub { font-size: 12px; color: var(--color-fg-muted); }
-  .lp-act { font-size: 14px; margin-top: 4px; }
+  .lp-act { font-size: 13px; margin-top: 4px; }
   .lp-act-wait { color: var(--color-fg-muted); }
   .lp-act-due { color: var(--color-warn); }
 
@@ -100,9 +99,11 @@
   .lp-fold-in .lp-fold-body { gap: 4px; padding: 0 0 4px; }
 
   .lp-note { font-size: 12px; color: var(--color-fg-muted); }
-  .lp-note:empty, .lp-legend:empty, .lp-decide:empty, .lp-act:empty, .lp-line:empty { display: none; }
-  .lp-line, .lp-move { font-size: 14px; }
-  .lp-line b, .lp-move b { font-weight: 600; }
+  .lp-note:empty, .lp-legend:empty, .lp-decide:empty, .lp-act:empty, .lp-line:empty, .lp-move:empty { display: none; }
+  .lp-line { font-size: 14px; }
+  .lp-line b { font-weight: 600; }
+  .lp-move { font-size: 13px; color: var(--color-fg-muted); }
+  .lp-move b { color: var(--color-fg); font-weight: 600; }
   .lp-aero { display: flex; flex-direction: column; gap: 4px; }
   .lp-subhead { font-size: 14px; font-weight: 600; }
   .lp-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--color-fg-muted); }
@@ -127,13 +128,16 @@
   .lp table.lp-compare td:first-child { white-space: normal; color: var(--color-fg-muted); }
   .lp table.lp-compare th:not(:first-child) { color: var(--color-fg); }
   .lp-sw.lp-sw-total { width: 14px; height: 0; border-radius: 0; background: none; border-top: 2px dashed var(--color-fg); }
+  .lp-pools-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+  .lp-pools-line { font-size: 12px; color: var(--color-fg-muted); }
+  .lp-pools-line b { color: var(--color-fg); font-weight: 600; }
+  .lp-pools-rate { display: block; font-size: 15px; font-weight: 600; line-height: 1.3; }
   .lp table.lp-pools td { vertical-align: top; }
   .lp table.lp-pools td:first-child, .lp table.lp-pools td:first-child .lp-cell-sub { white-space: normal; }
   .lp-cell-sub { display: block; font-size: 12px; color: var(--color-fg-muted); white-space: nowrap; }
-  .lp table.lp-pools td.lp-best { font-weight: 600; }
-  .lp table.lp-pools td.lp-best .lp-cell-sub { color: var(--color-fg-muted); font-weight: 400; }
-  /* 平常 below the loss line, in the owner's cell: stronger than both rules above. */
-  .lp table.lp-pools td .lp-cell-sub.lp-neg, .lp table.lp-pools td.lp-best .lp-cell-sub.lp-neg { color: var(--color-bad); }
+  .lp-cell-meta { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 6px; font-size: 11.5px; color: var(--color-fg-muted); margin-top: 2px; }
+  .lp-cell-meta .lp-neg { color: var(--color-bad); }
+  .lp table.lp-pools td.lp-best .lp-pools-rate { color: var(--color-ok); }
   .lp-chip { display: inline-block; white-space: nowrap; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 12px; line-height: 1.5; font-style: normal; color: var(--color-warn); border: 1px solid currentColor; }
   .lp-chip.lp-chip-here { color: var(--color-fg-muted); }
   @media (max-width: 560px) {
@@ -143,12 +147,17 @@
     .lp-chip { margin-left: 4px; padding: 0 5px; }
   }
 
-  .lp-about { font-size: 12px; color: var(--color-fg-muted); }
-  .lp-about .lp-subhead { color: var(--color-fg); margin-bottom: 4px; }
-  .lp-about ul { margin: 0; padding-left: 1.2em; }
-  .lp-about li + li { margin-top: 4px; }
+  .lp-foot-help { font-size: 12px; color: var(--color-fg-muted); padding: 0 2px; }
+  .lp-foot-help > summary { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; padding: 4px 0; -webkit-tap-highlight-color: transparent; }
+  .lp-foot-help > summary::-webkit-details-marker { display: none; }
+  .lp-foot-help > summary::after { content: ''; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.2px 1.2px 0; transform: rotate(45deg); margin-bottom: 2px; }
+  .lp-foot-help[open] > summary::after { transform: rotate(225deg); margin-bottom: -2px; }
+  .lp-foot-help ul { margin: 6px 0 0; padding-left: 1.2em; line-height: 1.6; }
+  .lp-foot-help li + li { margin-top: 3px; }
 
   .lp-pool-switch { align-self: flex-start; }
+  .lp-helper-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .lp-helper-actions { display: inline-flex; align-items: center; gap: 6px; }
   .lp-helper-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .lp-helper-bar .lp-switch { flex-wrap: wrap; border-radius: 10px; max-width: 100%; }
   .lp-helper-in { font: inherit; font-size: 12px; width: 64px; padding: 3px 8px; border: 1px solid var(--color-border-line); border-radius: 999px; background: var(--color-bg); color: var(--color-fg); text-align: right; }
@@ -179,9 +188,9 @@
   <div class="lp-pair">
     <section class="lp-card" id="range">
       <div class="lp-card-head"><h2>仓位</h2><span class="lp-card-eth" id="range-eth"></span></div>
-      <div class="lp-decide" id="decide"></div>
       <p class="lp-state" id="range-state">—</p>
       <div class="lp-ranges" id="range-rows"></div>
+      <div class="lp-decide" id="decide"></div>
       <p class="lp-range-sub" id="range-outside" hidden></p>
     </section>
 
@@ -193,15 +202,15 @@
       </div>
       <div class="lp-bench">
         <div class="lp-bench-row">
-          <div class="lp-bench-info"><span class="lp-kpi-label">对比一直持有 USDC</span><span class="lp-kpi-sub" id="k-pnl-pct">—</span></div>
+          <div class="lp-bench-info"><span class="lp-kpi-label">对比持有 USDC</span><span class="lp-kpi-sub" id="k-pnl-pct">—</span></div>
           <span class="lp-kpi-value" id="k-pnl">—</span>
         </div>
         <div class="lp-bench-row">
-          <div class="lp-bench-info"><span class="lp-kpi-label">对比拿着原币不动</span><span class="lp-kpi-sub" id="k-hodl-sub">—</span></div>
+          <div class="lp-bench-info"><span class="lp-kpi-label">对比原币不动</span><span class="lp-kpi-sub" id="k-hodl-sub">—</span></div>
           <span class="lp-kpi-value" id="k-hodl">—</span>
         </div>
         <div class="lp-bench-row">
-          <div class="lp-bench-info"><span class="lp-kpi-label">对比一直持有 ETH</span><span class="lp-kpi-sub" id="k-eth-sub">—</span></div>
+          <div class="lp-bench-info"><span class="lp-kpi-label">对比全拿 ETH</span><span class="lp-kpi-sub" id="k-eth-sub">—</span></div>
           <span class="lp-kpi-value" id="k-eth">—</span>
         </div>
       </div>
@@ -224,18 +233,18 @@
       <summary><span class="lp-sum"><span class="lp-fold-title" id="exit-title">撤出后的 ETH 成本价</span><span class="lp-fold-hint lp-fig" id="exit-hint"></span><span class="lp-chev" aria-hidden="true"></span></span></summary>
       <div class="lp-fold-body">
         <div class="lp-exits" id="exit-rows"></div>
-        <p class="lp-note" id="exit-note">撤出后拿着全部 ETH，涨过成本价再卖：本金不亏、利息全拿。</p>
-        <p class="lp-note" id="exit-scope" hidden></p>
       </div>
     </details>
 
     <details class="lp-fold" id="pools" data-fold="pools" hidden>
       <summary><span class="lp-sum"><span class="lp-fold-title">哪个池子利息高</span><span class="lp-fold-hint" id="pools-hint"></span><span class="lp-chev" aria-hidden="true"></span></span></summary>
       <div class="lp-fold-body">
-        <div class="lp-switch lp-pool-switch" role="group" aria-label="选择池子币对" id="pools-pair" hidden><button type="button" data-pair="usdc">ETH / USDC</button><button type="button" data-pair="btc">ETH / BTC</button></div>
-        <p class="lp-line" id="pools-line" hidden></p>
+        <div class="lp-pools-bar">
+          <div class="lp-switch lp-pool-switch" role="group" aria-label="选择池子币对" id="pools-pair" hidden><button type="button" data-pair="usdc">ETH / USDC</button><button type="button" data-pair="btc">ETH / BTC</button></div>
+          <span class="lp-pools-line" id="pools-line" hidden></span>
+        </div>
         <p class="lp-move" id="pools-move" hidden></p>
-        <div class="lp-tablewrap"><table class="lp-pools"><thead><tr><th>池子</th><th>质押<br>拿 AERO</th><th>不质押<br>拿手续费</th></tr></thead><tbody id="pools-body"></tbody></table></div>
+        <div class="lp-tablewrap"><table class="lp-pools"><thead><tr><th>池子</th><th>质押 AERO</th><th>不质押手续费</th></tr></thead><tbody id="pools-body"></tbody></table></div>
         <button type="button" class="lp-refresh lp-more" id="pools-more" hidden></button>
         <p class="lp-note" id="pools-note"></p>
       </div>
@@ -244,14 +253,16 @@
     <details class="lp-fold" id="helper" data-fold="helper">
       <summary><span class="lp-sum"><span class="lp-fold-title">挂区间助手</span><span class="lp-fold-hint" id="helper-hint">实时上下沿 · 一键复制</span><span class="lp-chev" aria-hidden="true"></span></span></summary>
       <div class="lp-fold-body">
-        <div class="lp-helper-bar">
+        <div class="lp-helper-row">
           <div class="lp-switch" role="group" aria-label="选择币对" id="helper-pool"></div>
+          <div class="lp-helper-actions">
+            <button type="button" class="lp-refresh" id="helper-flip">ETH/BTC ⇄</button>
+            <button type="button" class="lp-refresh" id="helper-reload">刷新</button>
+          </div>
         </div>
         <div class="lp-helper-bar">
           <div class="lp-switch" role="group" aria-label="区间宽度" id="helper-width"></div>
-          <label class="lp-note">自定义 ±<input type="number" class="lp-helper-in" id="helper-custom" min="0.2" max="50" step="0.1" placeholder="5">%</label>
-          <button type="button" class="lp-refresh" id="helper-flip">切换正反计价</button>
-          <button type="button" class="lp-refresh" id="helper-reload">刷新现价</button>
+          <label class="lp-note">±<input type="number" class="lp-helper-in" id="helper-custom" min="0.2" max="50" step="0.1" placeholder="5">%</label>
         </div>
         <div class="lp-helper-now">
           <span>当前市价 <b class="lp-helper-price" id="helper-now">—</b> <span class="lp-note" id="helper-unit"></span></span>
@@ -278,7 +289,6 @@
           </div>
         </div>
         <p class="lp-line" id="helper-plan"></p>
-        <p class="lp-note">直接复制上下沿粘进 Aero 的 Min / Max Price 输入框（不要拖快捷滑块），Base / 以太坊等链通用，Aero 会自动对齐当前池子刻度。</p>
       </div>
     </details>
 
@@ -286,7 +296,6 @@
       <summary><span class="lp-sum"><span class="lp-fold-title" id="compare-title">两个钱包对比</span><span class="lp-chev" aria-hidden="true"></span></span></summary>
       <div class="lp-fold-body">
         <div class="lp-tablewrap"><table class="lp-compare"><thead id="compare-head"></thead><tbody id="compare-body"></tbody></table></div>
-        <p class="lp-note">现值、盈亏和成本价按实时价格，利息大约每 10 分钟更新一次。</p>
       </div>
     </details>
 
@@ -294,9 +303,8 @@
       <summary><span class="lp-sum"><span class="lp-fold-title">收益明细</span><span class="lp-fold-hint">图表 · 每日明细</span><span class="lp-chev" aria-hidden="true"></span></span></summary>
       <div class="lp-fold-body">
         <div class="lp-aero">
-          <p class="lp-line">没卖的 AERO <b id="k-aero">—</b><span class="lp-muted"> · <span id="k-aero-sub">—</span></span></p>
-          <p class="lp-line" id="k-aero-drift"></p>
-          <p class="lp-note" id="k-earn-mix"></p>
+          <p class="lp-line">未卖 AERO <b id="k-aero">—</b><span class="lp-muted"> · <span id="k-aero-sub">—</span></span></p>
+          <p class="lp-note"><span id="k-earn-mix"></span><span id="k-aero-drift"></span></p>
         </div>
         <div class="lp-viewbar" id="viewbar">
           <div class="lp-switch" role="group" aria-label="按什么时间看"><button type="button" data-period="day">按天</button><button type="button" data-period="week">按周</button><button type="button" data-period="month">按月</button></div>
@@ -305,18 +313,15 @@
         <h3 class="lp-subhead" id="interest-title">每日利息收益</h3>
         <div class="lp-legend" id="interest-legend"></div>
         <div class="lp-chart" id="interest-chart"></div>
-        <p class="lp-note">奖励按当天的 AERO 价格算，加上手续费；今天的颜色浅一些。</p>
         <h3 class="lp-subhead" id="apr-title">每日年化</h3>
         <div class="lp-legend" id="apr-legend"></div>
         <div class="lp-chart lp-chart-sm" id="apr-chart"></div>
-        <p class="lp-note">当天利息 ÷ 池子里的平均资金 × 365；指上去看 AERO 价格、分到多少和手续费占比。</p>
         <div class="lp-chart-head">
-          <h3 class="lp-subhead" id="pnl-title">对比一直持有 USDC 的盈亏</h3>
+          <h3 class="lp-subhead" id="pnl-title">盈亏曲线（vs USDC）</h3>
           <div class="lp-switch" role="group" aria-label="对比基准" id="pnl-bench"><button type="button" data-bench="usdc">USDC</button><button type="button" data-bench="hodl">原币</button><button type="button" data-bench="eth">ETH</button></div>
         </div>
         <div class="lp-legend" id="pnl-legend"></div>
         <div class="lp-chart" id="pnl-chart"></div>
-        <p class="lp-note" id="pnl-note">每天收盘时现值减去投入，0 以上表示比一直拿着 USDC 赚得多，含 ETH 涨跌。</p>
         <h3 class="lp-subhead" id="days-title">每日明细</h3>
         <div class="lp-tablewrap">
           <table>
@@ -325,75 +330,19 @@
           </table>
         </div>
         <button type="button" class="lp-refresh lp-more" id="days-more" hidden></button>
-        <p class="lp-note">“区间外”：当天收盘时不在区间内，那段时间没有利息。</p>
-      </div>
-    </details>
-
-    <details class="lp-fold" id="stocks" data-fold="stocks" hidden>
-      <summary><span class="lp-sum"><span class="lp-fold-title">股票池的利息（只看）</span><span class="lp-fold-hint" id="stocks-hint"></span><span class="lp-chev" aria-hidden="true"></span></span></summary>
-      <div class="lp-fold-body">
-        <div class="lp-tablewrap"><table class="lp-pools"><thead><tr><th>池子</th><th>年化</th><th>72 小时<br>在区间</th></tr></thead><tbody id="stocks-body"></tbody></table></div>
-        <button type="button" class="lp-refresh lp-more" id="stocks-more" hidden></button>
-        <p class="lp-note">只看收益率，不参与比较、不发提醒；算法同上面的池子表，资金进出频繁的池子偏高。</p>
-      </div>
-    </details>
-
-    <details class="lp-fold" id="about" data-fold="about">
-      <summary><span class="lp-sum"><span class="lp-fold-title">数字怎么算</span><span class="lp-chev" aria-hidden="true"></span></span></summary>
-      <div class="lp-fold-body lp-about">
-        <div>
-          <h3 class="lp-subhead">数字</h3>
-          <ul>
-            <li>投入：从外面转进钱包的钱，按到账时的价格算美元。现值：钱包里的币、池子里的币和没领的奖励，按现在的价格算。钱全部转走的钱包只看对比一直持有 USDC 的盈亏，盈亏比例、对比原币和对比 ETH 不再算。</li>
-            <li>仓位卡片最后一行“没放进池子”：钱包里自己拿着、没放进池子的 ETH 和其他资产（USDC、AERO 等），不赚利息；还没领的奖励和手续费不算在里面。</li>
-            <li>利息：领到和待领的 AERO 奖励（按当天收盘价）加上交易手续费；今天是截至目前的数。</li>
-            <li>近 7 日年化：这几天的利息 ÷ 池子里的平均资金 × 365，只按池子里的钱算。每日年化同样算，今天按已经过去的时间折算成一整天；收益率变低，是 AERO 跌了、分得少了，还是没质押只赚手续费，指上去就能看出。</li>
-            <li>对比一直持有 USDC：现值减去投入，含利息，也含 ETH 涨跌。对比拿着原币不动：现值减去带进来的币现在值多少，副标题列出原币的组成（ETH、稳定币和其他），差额含利息、无常损失和换币；如果带进来的主要是稳定币，这个数就会和对比 USDC 很接近。对比一直持有 ETH：假设每笔转入按到账时的价格全换成 ETH（转出按当时价格卖出，扣空为止），现值减去这些 ETH 现在值多少；适合把单边 LP 当接 ETH 或按币本位看时对照。</li>
-            <li>按周、按月看时，利息是这些天加起来；当周（当月）盈亏是这段时间累计盈亏的变化，累计盈亏按最后一天算。</li>
-          </ul>
-        </div>
-        <div>
-          <h3 class="lp-subhead">成本价</h3>
-          <ul>
-            <li>撤出后的成本价：按此刻的价格把流动性撤出来，拿着全部的币，涨过成本价再卖出，投入的钱一分不少，到目前为止的利息全拿；卖到回本价则本金不亏、利息抵掉了跌价。</li>
-            <li>如果钱包或池子里同时持有不少 BTC（cbBTC / WBTC），这里会按当前总敞口拆解（ETH、BTC、稳定币/其他），优先给出按当前汇率算的 <b>ETH + BTC 同步反弹目标</b>（两币同涨多少就全拿利息或回本），并在下面附上「假设另一币不动、只靠单币涨」的参考价。</li>
-            <li>按现在的持仓算：之后再赚的利息会算进手里的资产，所以成本价不变、回本价更低。没卖的 AERO 按今天的价格算，卖出手续费没算；ETH 和 BTC 实时价格每 15 秒从链上读取并更新。</li>
-            <li>看合计时是几个钱包合起来算；钱包对比表里每个钱包按自己的算。</li>
-          </ul>
-        </div>
-        <div>
-          <h3 class="lp-subhead">更新</h3>
-          <ul>
-            <li>数据全部来自 Base 和以太坊链上（以太坊从 2026-10-31 起），价格都按 Base 上的池子算。持仓（有哪些仓位、投了多少钱）和利息大约每 10 分钟更新一次，换了区间、加了钱或撤了钱，一般 10 来分钟内就能看到。ETH 价格和跟着它变的数字（现值、盈亏、在不在区间、撤出成本价）每 15 秒直接从链上读一次。时间都是北京时间，按北京时间切日。</li>
-            <li>池子的利息对比和手机提醒每小时一次（整点更新），比页面慢：刚挂的新区间，手机要等整点更新看到它之后才开始提醒，最长一个多小时。</li>
-            <li>数据超过 2 小时没更新时，标题下面那行变成红字，页面也不再按实时价格重算。</li>
-          </ul>
-        </div>
-        <div>
-          <h3 class="lp-subhead">池子和损耗线</h3>
-          <ul>
-            <li>质押只拿 AERO 奖励（以太坊等链发 xAERO，按 AERO 算），不质押只拿手续费，二选一；两边哪个高就可以做哪个（同池换边只要质押或取消质押一笔交易）。</li>
-            <li>「哪个池子利息高」支持切换 <b>ETH / USDC</b>（固定按 ±3.5% 算）和 <b>ETH / BTC</b>（跨 Base、以太坊、OP、Arbitrum、Ink 对比，固定按 ±5% 算，损耗线按近 7 天 ETH/BTC 汇率波动算）。都已算上把钱放进去后被摊薄的部分，换了仓位或隔几天再看都能直接比。</li>
-            <li>当前：按最新流动性与近几小时奖励/24 小时手续费推算的瞬时年化（同 Aero 官网口径）；24 小时：最近 24 小时各整点年化的中位数（可避开单小时空刻度插针）；平常：近 7 天每天年化的中位数。表格大字取“平常”和“24 小时”里较低的那个，避免刚涌入资金时高估，也避免某小时插针失真；都假设仓位一直在区间正中，实际还要看在区间内的时间。</li>
-            <li>损耗线：按近 7 天对应汇率波动，固定宽度的仓位在区间里时，平均每年比拿着原币不动少赚多少；表格里的年化要高过它才划算。仓位卡片顶部会直接列出你持有的池子当前“平常 · 损耗线”和连续多久；若 ETH/BTC 同池另一边或另一条链明显更高，或连续 3 天低于损耗线，看板和手机都会给出提示。</li>
-            <li>出区间多久与提醒：从每小时的整点更新第一次看到仓位出区间算起（刚出区间的头一个小时，这一行可能还没出现），满 24 小时手机会提醒。涨出区间（全是 USDC）时，平常高过损耗线就写按现价重挂的上下沿（和原来一样宽，对齐池子的刻度）和先换多少，低于写“放回去不划算”。跌出区间（全是 ETH）或者已经撤出、钱包里拿着 ETH 等着时，门槛更高：优先看 Base 和以太坊两条已追踪链，平常要连续满 3 天高过损耗线至少 80 个百分点、且最近 24 小时也高于损耗线才建议放回去（原池子没达标但另一条已追踪链达标时也会提示），并按你的 ETH 成本价给出预计磨底月数，以及 40% 分仓（留 60% ETH 守成本价）和全仓各自先换多少 ETH 成 USDC；没达标时先拿着 ETH，等条件达标后手机会主动提醒。在区间内时，若平常连续满 3 天低于损耗线且最近 24 小时也低于损耗线，会发一条温和预警提示可考虑撤出或出界后暂缓重挂。做 40% 分仓进池、钱包里仍留着明显 ETH 仓位守成本价时，「ETH 涨到成本价以上」提醒照常生效。要换多少只算撤出来的仓位（或钱包里的 ETH），奖励不动。</li>
-            <li>挂单：开仓时价格不在区间里、只放了一种币的仓位，比如只放 USDC 挂在现价下面、等跌下来买 ETH，或者只放 ETH 挂在上面、等涨上去卖。看板按挂单写：从哪个价开始成交，全部成交能换多少、均价多少（区间上下沿的几何平均）。它本来就在区间外等着，所以不数出区间多久、不写重挂；手机在开始成交、全部成交、回到挂单区间和回到未成交时各提醒一次。按开仓那一笔认，之后只补一种币不算；看板记录以前开的、从没追踪的地址转来的认不出，按普通仓位写（网页加的地址转给原有钱包的也认不出：原有钱包的账只认它们自己）。</li>
-            <li>“对你最划算的”、每天多挣多少和换池子的手机提醒按你仓位的宽度算，所以和表格里的数不一样。ETH/USDC 差 30 个百分点以内、ETH/BTC 差 15 个百分点以内算差不多：你现在的收益和最高的差不多就不动；要动的话，差不多的里面先看钱已经在的，再看看板能追踪的，再看扣掉成本后一周多挣多少。成本是估算：两边的 gas、一半的钱兑换（0.05%）、跨链（0.05%）。</li>
-            <li>换池子的手机提醒：某个钱包的去处数据满 7 天，平常和 24 小时都比现在的仓位高过门槛（ETH/USDC 30 个百分点，ETH/BTC 15 个百分点），稳定领先（近 7 天较差的日子也比现在高，最近两个 Aero 周都领先），3 天内回本，提醒一次；看合计时不提醒，按各个钱包提醒。</li>
-          </ul>
-        </div>
-        <div>
-          <h3 class="lp-subhead">股票池</h3>
-          <ul>
-            <li>和上面的池子表一样的算法：按 ±3.5% 的区间、把你的钱全部放进去算，已算上摊薄；质押和不质押取高的。只列 Aero 上资金超过 $10 万的股票/USDC 池，现在都在 Base 上。</li>
-            <li>只看收益率，不参与比较、不发提醒：换过去等于把 ETH 换成股票的涨跌，看板也算不了股票仓位的盈亏和成本价。</li>
-            <li>年化假设价格一直在区间内，也没算来回被套利的损耗；资金频繁进出的池子还会偏高（抽查一天，NFLXc 是实际的 1.3–2 倍，ORCLc 约 1.2 倍）。</li>
-            <li>72 小时在区间：这几天任何一小时设好同样宽的区间不动，接下来 72 小时价格还在区间内的比例；比例低说明波动大，实际拿到的利息会打折。</li>
-          </ul>
-        </div>
       </div>
     </details>
   </div>
+
+  <details class="lp-foot-help" id="about">
+    <summary>口径说明</summary>
+    <ul>
+      <li>年化：表格大字为按最新流动性算的当前年化（同 Aero 官网），下方为近 24 小时中位数（24h）与近 7 天中位数（7日）。</li>
+      <li>损耗线：按近 7 天汇率波动估算的区间无常损耗年化，年化高于它才划算。</li>
+      <li>成本价：按此刻撤出后拿着手里的币，涨到目标价卖出可保本并保留全部已赚利息。</li>
+      <li>更新：价格每 15 秒链上直读，持仓/利息约每 10 分钟更新，池子对比与提醒每整点更新（北京时间）。</li>
+    </ul>
+  </details>
 </div>
 
 <script>
@@ -626,21 +575,21 @@
   // total view (`apart`) the 平常 and loss line above the positions are the view's: the wallet's own are said.
   function belowWaitText(v, P, costPrice, ownPrefix) {
     const [u, l] = ratePair(v.usual, v.line);
-    if (v.kind === 'under') return `${ownPrefix ? `${ownPrefix}，` : '平常低于损耗线，'}放回去不划算。先拿着 ETH，等利差达标后会再提醒。`;
+    if (v.kind === 'under') return `${ownPrefix ? `${ownPrefix}，` : ''}低于损耗线，先拿 ETH 等待。`;
     if (v.kind === 'thin') {
-      const pts = v.spread < 0.01 ? '不到 1 个百分点' : `${Math.round(v.spread * 100)} 个百分点`;
+      const pts = v.spread < 0.01 ? '<1%' : `${Math.round(v.spread * 100)}%`;
       if (v.spread < REENTER.spread) {
-        const rec = v.recentBad === 'under' ? `，近 24 小时已降到 ${fmtRate(v.recent)}` : '';
+        const rec = v.recentBad === 'under' ? `，24h ${fmtRate(v.recent)}` : '';
         const m = breakEvenMonths(v.usual, v.line, v.vol, P, costPrice);
-        const be = m != null ? `按成本价 ${fmtUsd(costPrice)} 算，${Number.isFinite(m) ? `至少还要磨底${monthsText(m)}才跑赢死拿 ETH` : '当前利差几乎追不上死拿 ETH'}，` : '';
-        return `${ownPrefix || `平常 ${u} 高过损耗线 ${l}`}（利差 ${pts}${rec}），利差偏薄。${be}建议先拿着 ETH，等利差连续 3 天高过 80 个百分点再放回去。`;
+        const be = m != null ? (Number.isFinite(m) ? `磨底约${monthsText(m)}追平死拿，` : '利差过薄难追平死拿，') : '';
+        return `${ownPrefix || `7日 ${u} vs 损耗线 ${l}`}（利差 ${pts}${rec} < 80%），${be}先拿 ETH 等待。`;
       }
-      const why = v.recentBad === 'under' ? `近 24 小时已降到 ${fmtRate(v.recent)}、低于损耗线` : '最近 24 小时数据还不全';
-      return `${ownPrefix || `平常 ${u} 高过损耗线 ${l}`}（利差 ${pts}），但${why}。建议先拿着 ETH，等条件稳定达标后再放回去。`;
+      const why = v.recentBad === 'under' ? `24h ${fmtRate(v.recent)} 低于损耗线` : '24h 数据不全';
+      return `${ownPrefix || `7日 ${u} vs 损耗线 ${l}`}，${why}，先拿 ETH 等待。`;
     }
     if (v.kind === 'wait3d') {
-      const dur = v.heldHours == null ? '持续时间还不足以确认满 3 天' : v.heldHours < 1 ? '刚达标不到 1 小时、还未满 3 天' : `已持续 ${v.heldHours} 小时、还未满 3 天`;
-      return `${ownPrefix || `平常 ${u} 已高过损耗线 ${l}`} 至少 80 个百分点（利差 ${Math.round(v.spread * 100)} 个百分点），但${dur}。建议先拿着 ETH，满 3 天后再放回去。`;
+      const dur = v.heldHours == null ? '时间还不足 3 天' : v.heldHours < 1 ? '刚达标不到 1 小时' : `已持续 ${v.heldHours} 小时`;
+      return `${ownPrefix || `利差 ${Math.round(v.spread * 100)}%`} 达标但${dur}，满 3 天后再进。`;
     }
     return '';
   }
@@ -651,14 +600,14 @@
     const ms = Math.max(0, Date.now() - since);
     if (ms < DAY_MS) {
       const h = Math.floor(ms / 3600e3);
-      return { due: false, text: `出区间${h ? ` ${h} 小时` : '不到 1 小时'}，满 24 小时（约 ${cstMdHm(since + DAY_MS)}，北京时间）再看。` };
+      return { due: false, text: `已出区间${h ? ` ${h} 小时` : '不到 1 小时'}，满 24 小时（约 ${cstMdHm(since + DAY_MS)}）再看。` };
     }
-    const done = { due: true, text: '出区间已满 24 小时。' };
+    const done = { due: true, text: '已出区间满 24 小时。' };
     if (!(P > 0) || v.kind === 'plain') return done;
-    if (v.kind === 'stopped') return { due: true, text: '出区间已满 24 小时。这个池子的质押奖励已停。' };
-    const [u, l] = ratePair(v.usual, v.line), own = `单看这个钱包：平常 ${u}，${v.kind === 'under' ? '低于' : '高过'}损耗线 ${l}`;
-    if (under && v.kind !== 'move') return { due: true, text: `出区间已满 24 小时。${belowWaitText(v, P, costPrice, apart ? own : '')}` };
-    if (v.kind === 'under') return { due: true, text: `出区间已满 24 小时。${apart ? `${own}，` : '平常低于损耗线，'}放回去不划算。` };
+    if (v.kind === 'stopped') return { due: true, text: '已出区间满 24 小时，该池质押奖励已停。' };
+    const [u, l] = ratePair(v.usual, v.line), own = `单钱包：7日 ${u} ${v.kind === 'under' ? '低于' : '高于'}损耗线 ${l}`;
+    if (under && v.kind !== 'move') return { due: true, text: `已出区间满 24 小时 · ${belowWaitText(v, P, costPrice, apart ? own : '')}` };
+    if (v.kind === 'under') return { due: true, text: `已出区间满 24 小时 · ${apart ? `${own}，` : ''}低于损耗线，重挂不划算。` };
     const nb = recentre(p, P, v.spacing);
     if (!(nb.low > 0 && nb.high > nb.low)) return done;
     let swap = '';
@@ -666,18 +615,18 @@
       const [e, usdc] = amountsAt(p, P), share = splitShare(nb.low, nb.high, P);
       if (under) {
         const all = e * (1 - share), part = all * REENTER.split;
-        swap = `；40% 分仓（留 60% ETH 守成本价）先换约 ${fmtEth(part)} ETH 成 USDC，全仓先换约 ${fmtEth(all)} ETH 成 USDC`;
+        swap = ` · 40%分仓换约 ${fmtEth(part)} ETH（全仓 ${fmtEth(all)} ETH）`;
       } else {
-        swap = `，先把约 ${fmtUsd(usdc * share)} USDC 换成 ETH`;
+        swap = ` · 先换约 ${fmtUsd(usdc * share)} USDC 成 ETH`;
       }
     }
     if (under) {
       const m = breakEvenMonths(v.usual, v.line, v.vol, P, costPrice);
-      const beOk = m != null && Number.isFinite(m) ? `按成本价 ${fmtUsd(costPrice)} 算，磨底${monthsText(m)}即可跑赢死拿 ETH。` : '';
-      const head = `平常 ${u} 已连续${v.atLeast ? '超过 ' : ' '}${Math.floor(v.heldHours / 24)} 天高过损耗线 ${l} 至少 80 个百分点（利差 ${Math.round(v.spread * 100)} 个百分点）。`;
-      return { due: true, text: `出区间已满 24 小时。${apart ? `${own}。` : ''}${head}${beOk}要按现价重挂、宽度不变的话：${fmtUsd(nb.low)} – ${fmtUsd(nb.high)}${swap}。` };
+      const beOk = m != null && Number.isFinite(m) ? ` · 磨底约${monthsText(m)}追平死拿` : '';
+      const head = `7日 ${u} 连续${v.atLeast ? '超过 ' : ''}${Math.floor(v.heldHours / 24)} 天高过损耗线 ${l} 至少 80%`;
+      return { due: true, text: `已出区间满 24 小时 · ${apart ? `${own} · ` : ''}${head}${beOk} · 现价重挂 ${fmtUsd(nb.low)}–${fmtUsd(nb.high)}${swap}` };
     }
-    return { due: true, text: `出区间已满 24 小时。${apart ? `${own}。` : ''}要按现价重挂、宽度不变的话：${fmtUsd(nb.low)} – ${fmtUsd(nb.high)}${swap}。` };
+    return { due: true, text: `已出区间满 24 小时 · ${apart ? `${own} · ` : ''}现价重挂 ${fmtUsd(nb.low)}–${fmtUsd(nb.high)}${swap}` };
   }
 
   // In range needs no sentence: the green 区间内 beside each position says it.
@@ -974,52 +923,49 @@
       const n = el('p');
       n.append(`${p.chain_label} ${p.label}（${mode === 'fee' ? '不质押' : '质押'}）：`,
         ...(curCol?.now != null ? ['当前 ', el('b', null, fmtRate(curCol.now)), ' · '] : []),
-        '平常 ', el('b', known && usual < bLine ? 'lp-neg' : null, u), ' · 损耗线 ', el('b', null, l), `（都按 ${bpc.fixed_label}）`);
+        '7日 ', el('b', known && usual < bLine ? 'lp-neg' : null, u), ' · 损耗线 ', el('b', null, l));
       box.append(n);
-      const run = known ? runText(p.fixed.run?.[mode]) : '';
-      if (run) box.append(el('p', 'lp-run', run));
       const altR = lowerOfCol(altCol), curR = stopped ? 0 : lowerOfCol(curCol);
       const altNowHot = altCol?.now != null && curCol?.now != null && altCol?.recent != null && curCol?.recent != null
         && altCol.now - curCol.now >= 0.15 && altCol.recent - curCol.recent >= 0.15;
       const altUsualHot = altR != null && curR != null && altR - curR >= 0.15 && (altCol?.now == null || curCol?.now == null || altCol.now >= curCol.now);
       if ((stopped && (altR != null || altCol?.recent != null || altCol?.now != null)) || altNowHot || altUsualHot) {
-        const opp = altMode === 'fee' ? '不质押（手续费）' : '质押（AERO）', act = altMode === 'fee' ? '取消质押' : '质押';
-        box.append(el('p', `lp-act ${stopped ? 'lp-act-due' : 'lp-act-wait'}`, `同池${opp}更高：${altCol.now != null ? `当前 ${fmtRate(altCol.now)}、` : ''}24 小时 ${fmtRate(altCol.recent)}、平常 ${fmtRate(altCol.median)}（在原池${act}即可，不用撤出）。`));
+        const opp = altMode === 'fee' ? '不质押' : '质押', act = altMode === 'fee' ? '取消质押' : '质押';
+        box.append(el('p', `lp-act ${stopped ? 'lp-act-due' : 'lp-act-wait'}`, `同池${opp}更高：${altCol.now != null ? `当前 ${fmtRate(altCol.now)} · ` : ''}24h ${fmtRate(altCol.recent)}（原池${act}即可）`));
       }
       if (eligiblePool(p) && btcIn.some((r) => (r.chain ?? 'base') === (p.chain ?? 'base') && r.pool_address?.toLowerCase() === p.pool_address?.toLowerCase())) {
         const uw = underWater(p, bpc.cost_line, { mode });
         if (uw.kind === 'under') {
-          box.append(el('p', 'lp-act lp-act-wait', `已连续${uw.atLeast ? '超过 ' : ' '}${Math.floor(uw.heldHours / 24)} 天低于损耗线（近 24 小时 ${fmtRate(uw.recent)}），在区间内补贴跑不赢 ETH/BTC 汇率波动损耗，可考虑撤出或调整区间。`));
+          box.append(el('p', 'lp-act lp-act-wait', `已连续${uw.atLeast ? '超过 ' : ' '}${Math.floor(uw.heldHours / 24)} 天低于损耗线（24h ${fmtRate(uw.recent)}），可考虑撤出或调区间。`));
         }
       }
     }
     const bSt = bpc?.switch?.steady;
     if (btcHeld.length && bSt && !bSt.here) {
       const mText = bSt.to.mode === 'fee' ? '不质押' : '质押';
-      box.append(el('p', 'lp-act lp-act-due', `ETH/BTC 另一边更划算：${bSt.to.chain_label} ${bSt.to.label} ${mText}（平常 ${fmtRate(bSt.to.median)}、24 小时 ${fmtRate(bSt.to.recent)}，约 ${bSt.payback_days < 0.1 ? '不到 0.1 天' : `${bSt.payback_days.toFixed(1)} 天`}回本），见下方「哪个池子利息高」。`));
+      box.append(el('p', 'lp-act lp-act-due', `换池更划算：${bSt.to.chain_label} ${bSt.to.label} ${mText}（${bSt.to.now != null ? `当前 ${fmtRate(bSt.to.now)} · ` : ''}约 ${bSt.payback_days < 0.1 ? '不到 0.1 天' : `${bSt.payback_days.toFixed(1)} 天`}回本）`));
     }
 
     const pc = s.pool_compare, line = pc?.cost_line?.rate;
     const wallEth = s.eth_units_wallet ?? 0, P = s.eth_usd;
-    const waitingIdleEth = !regular.length && !emptied(s) && wallEth >= 0.05 && P > 0 && wallEth * P >= 100;
+    const waitingIdleEth = !regular.length && !emptied(s) && wallEth >= 0.05 && P > 0 && wallEth * P >= 100 && (!btcHeld.length || (s.value_usd > 0 && (wallEth * P) / s.value_usd >= 0.2));
     if (!Number.isFinite(line) || !pc.fixed_label) return;
     if (regular.length > 0 || !btcHeld.length || waitingIdleEth) {
       const picked = decideRows(pc);
       for (const { p, mode } of picked) {
-        // The same 平常 the out-of-range line and the phone alert judge by (putBackRates); the top pool's better column.
+        const curCol = p.fixed?.[mode];
         const { usual, stopped } = p.here ? putBackRates(p, pc.cost_line) : { usual: p.fixed[mode]?.median, stopped: mode === 'staked' && p.stopped === true };
         const known = Number.isFinite(usual);
         const [u, l] = known ? ratePair(usual, line) : [stopped ? '已停' : '—', fmtRate(line)];
         const n = el('p');
-        n.append(p.here ? `${p.chain_label} ${p.label}：平常 ` : `最高的池子（${p.chain_label} ${p.label} ${mode === 'fee' ? '不质押' : '质押'}）：平常 `,
-          el('b', known && usual < line ? 'lp-neg' : null, u), ' · 损耗线 ', el('b', null, l), `（都按 ${pc.fixed_label}）`);
+        n.append(p.here ? `${p.chain_label} ${p.label}（${mode === 'fee' ? '不质押' : '质押'}）：` : `最高 ${p.chain_label} ${p.label} ${mode === 'fee' ? '不质押' : '质押'}：`,
+          ...(curCol?.now != null ? ['当前 ', el('b', null, fmtRate(curCol.now)), ' · '] : []),
+          '7日 ', el('b', known && usual < line ? 'lp-neg' : null, u), ' · 损耗线 ', el('b', null, l));
         box.append(n);
-        const run = known ? runText(p.fixed.run?.[mode]) : '';
-        if (run) box.append(el('p', 'lp-run', run));
         if (p.here && eligiblePool(p) && regularIn.some((r) => (r.chain ?? 'base') === (p.chain ?? 'base') && r.pool_address?.toLowerCase() === p.pool_address?.toLowerCase())) {
           const uw = underWater(p, pc.cost_line, { mode });
           if (uw.kind === 'under') {
-            box.append(el('p', 'lp-act lp-act-wait', `已连续${uw.atLeast ? '超过 ' : ' '}${Math.floor(uw.heldHours / 24)} 天低于损耗线（近 24 小时 ${fmtRate(uw.recent)}），在区间内补贴跑不赢波动损耗，可考虑主动撤出先拿 ETH，或等跌出区间后先别重挂。`));
+            box.append(el('p', 'lp-act lp-act-wait', `已连续${uw.atLeast ? '超过 ' : ' '}${Math.floor(uw.heldHours / 24)} 天低于损耗线（24h ${fmtRate(uw.recent)}），可考虑撤出或暂缓重挂。`));
           }
         }
       }
@@ -1032,7 +978,7 @@
         const liveCost = rawCost > 0 && rawCost <= 5 * P ? rawCost : null;
         const poolNote = picked[0]?.p !== topPool ? `（按 ${topPool.chain_label} ${topPool.label} ${mode === 'fee' ? '不质押' : '质押'}）` : '';
         if (v.kind === 'under' || v.kind === 'thin' || v.kind === 'wait3d') {
-          box.append(el('p', 'lp-act lp-act-wait', `拿着约 ${fmtEth(wallEth)} ETH 等待中${poolNote}：${belowWaitText(v, P, liveCost, '')}`));
+          box.append(el('p', 'lp-act lp-act-wait', `拿着 ${fmtEth(wallEth)} ETH 等待中${poolNote}：${belowWaitText(v, P, liveCost, '')}`));
         } else if (v.kind === 'move') {
           const [u, l] = ratePair(v.usual, v.line);
           const spacing = Number(/^CL(\d+)$/.exec(topPool.label ?? '')?.[1]) || undefined;
@@ -1041,9 +987,9 @@
           const share = nb.low > 0 && nb.high > nb.low ? splitShare(nb.low, nb.high, P) : 0.5;
           const all = wallEth * (1 - share), part = all * REENTER.split;
           const m = breakEvenMonths(v.usual, v.line, v.vol, P, liveCost);
-          const beOk = m != null && Number.isFinite(m) ? `按成本价 ${fmtUsd(liveCost)} 算，磨底${monthsText(m)}即可跑赢死拿 ETH。` : '';
-          const bounds = nb.low > 0 && nb.high > nb.low ? `要按现价挂 ±3.5% 区间的话：${fmtUsd(nb.low)} – ${fmtUsd(nb.high)}；40% 分仓（留 60% ETH 守成本价）先换约 ${fmtEth(part)} ETH 成 USDC，全仓先换约 ${fmtEth(all)} ETH 成 USDC。` : '';
-          box.append(el('p', 'lp-act lp-act-due', `可以分批放回池子了${poolNote}：平常 ${u} 已连续${v.atLeast ? '超过 ' : ' '}${Math.floor(v.heldHours / 24)} 天高过损耗线 ${l} 至少 80 个百分点（利差 ${Math.round(v.spread * 100)} 个百分点）。${beOk}${bounds}`));
+          const beOk = m != null && Number.isFinite(m) ? ` · 磨底约${monthsText(m)}追平死拿` : '';
+          const bounds = nb.low > 0 && nb.high > nb.low ? ` · ±3.5% ${fmtUsd(nb.low)}–${fmtUsd(nb.high)}（40%分仓换 ${fmtEth(part)} ETH，全仓 ${fmtEth(all)} ETH）` : '';
+          box.append(el('p', 'lp-act lp-act-due', `可以分批进池了${poolNote}：7日 ${u} 连续${v.atLeast ? '超过 ' : ''}${Math.floor(v.heldHours / 24)} 天高过损耗线 ${l} 至少 80%${beOk}${bounds}`));
         }
       }
     }
@@ -1072,85 +1018,71 @@
   }
   function exitBlock(head, sub, s, withdraw, compare) {
     const b = el('div', 'lp-exit');
-    const info = btcSummaryAt(s, withdraw), { e, b: btcAmt, u, coins, pe, pu, btcUsd, d } = info;
+    const info = btcSummaryAt(s, withdraw), { e, b: btcAmt, u, btcUsd, d } = info;
     const h = el('div', 'lp-exit-head', head[0]);
     if (d.dual) {
-      h.append(' · ', el('span', null, 'ETH + BTC 同步反弹目标（按当前汇率）'));
+      if (head[1] && head[1] === '现在没有仓位') h.append(' · ', el('span', null, head[1]));
       const price = el('div', 'lp-exit-price');
       let hint = '—';
       if (!d.cost) {
-        const short = `比本金加利息少 ${fmtUsd(s.invested_usd + s.earn_total_usd - d.otherUsd)}`;
-        price.append(el('span', 'lp-kpi-value', '—'), el('span', 'lp-exit-gap', `币仓位太少，靠涨价补不回；${short}`));
+        const short = `差 ${fmtUsd(s.invested_usd + s.earn_total_usd - d.otherUsd)}`;
+        price.append(el('span', 'lp-kpi-value', '—'), el('span', 'lp-exit-gap', `币太少补不回（${short}）`));
       } else if (d.cost.covered) {
-        price.append(el('span', 'lp-kpi-value', '已覆盖'), el('span', 'lp-exit-gap', '稳定币和其他资产已经够本金加利息'));
+        price.append(el('span', 'lp-kpi-value', '已覆盖'), el('span', 'lp-exit-gap', '稳定币和其他资产已够本金加利息'));
         hint = '已覆盖';
       } else {
         const pairTxt = `ETH ${fmtUsd(d.cost.eth)} · BTC ${fmtUsd(d.cost.btc)}`;
-        const nowTxt = `现价 ETH ${fmtUsd(s.eth_usd)} / BTC ${fmtUsd(btcUsd)}`;
         const g = d.cost.gap;
-        price.append(el('span', 'lp-kpi-value', pairTxt), el('span', 'lp-exit-gap', g > 0 ? `比${nowTxt} 同涨 ${pct(g)}` : `${nowTxt} 就已经够了`));
+        price.append(el('span', 'lp-kpi-value', pairTxt), el('span', 'lp-exit-gap', g > 0 ? `同涨 ${pct(g)}` : '现价已够'));
         hint = g > 0 ? `ETH ${fmtUsd(d.cost.eth)} / BTC ${fmtUsd(d.cost.btc)} · 同涨 ${pct(g)}` : `现价已够（ETH ${fmtUsd(d.cost.eth)} / BTC ${fmtUsd(d.cost.btc)}）`;
       }
-      const held = Object.entries(coins), dollars = pu - held.reduce((a, [, x]) => a + x.usd, 0);
-      const paid = [pe >= 0.005 && `${fmtNum(pe, 2)} ETH`, dollars >= 0.5 && `${fmtUsd(dollars)} USDC`, ...held.filter(([, x]) => x.usd >= 0.5).map(([k, x]) => `${fmtNum(x.amount, 4)} ${k}`)].filter(Boolean);
-      const got = paid.length ? `池子给你 ${paid.join(' + ')}；` : '';
       const mix = [
-        `${fmtEth(e)} ETH（${fmtUsd(d.ethVal)} · ${Math.round(d.share.eth * 100)}%）`,
-        `${fmtNum(btcAmt, 4)} BTC（${fmtUsd(d.btcVal)} · ${Math.round(d.share.btc * 100)}%）`,
-        d.otherUsd >= 1 && `${fmtUsd(d.otherUsd)} 稳定币/其他（${Math.round(d.share.other * 100)}%）`,
+        `${fmtEth(e)} ETH (${Math.round(d.share.eth * 100)}%)`,
+        `${fmtNum(btcAmt, 4)} BTC (${Math.round(d.share.btc * 100)}%)`,
+        d.otherUsd >= 1 && `其他 ${fmtUsd(d.otherUsd)}`,
       ].filter(Boolean).join(' + ');
       const lines = [];
       if (d.cost && !d.cost.covered && d.even) {
-        lines.push(d.even.covered ? '同步回本目标：任何价格都不亏本金'
-          : `同步回本目标：ETH ${fmtUsd(d.even.eth)} · BTC ${fmtUsd(d.even.btc)}（${d.even.gap > 0 ? `同涨 ${pct(d.even.gap)}` : '现价已回本'}）`);
+        lines.push(d.even.covered ? '仅回本：任何价格都不亏本金'
+          : `仅回本：ETH ${fmtUsd(d.even.eth)} · BTC ${fmtUsd(d.even.btc)}（${d.even.gap > 0 ? `同涨 ${pct(d.even.gap)}` : '现价已回本'}）`);
       }
-      lines.push(`${sub ? sub + '。' : ''}${got}当前总敞口：${mix}`);
+      lines.push(`${sub ? sub + '。' : ''}敞口：${mix}`);
       const soloEthStr = d.soloEthCost === 0 ? '已覆盖' : d.soloEthCost == null || d.soloEthCost > 5 * s.eth_usd ? '单靠 ETH 补不回' : fmtUsd(d.soloEthCost);
       const soloBtcStr = d.soloBtcCost === 0 ? '已覆盖' : d.soloBtcCost == null || d.soloBtcCost > 5 * btcUsd ? '' : fmtUsd(d.soloBtcCost);
-      lines.push(`单币补齐参考（假设另一币不动）：只靠 ETH ${soloEthStr}${soloBtcStr ? ` · 只靠 BTC ${soloBtcStr}` : ''}`);
+      lines.push(`单币参考：只靠 ETH ${soloEthStr}${soloBtcStr ? ` · 只靠 BTC ${soloBtcStr}` : ''}`);
       b.append(h, price, ...lines.map((t) => el('div', 'lp-range-sub', t)));
       return { node: b, hint, dual: true };
     }
     if (head[1]) h.append(' · ', el('span', null, head[1]));
     const c = needed(e, u, s.invested_usd + s.earn_total_usd), even = needed(e, u, s.invested_usd);
     const price = el('div', 'lp-exit-price');
-    const short = `比本金加利息少 ${fmtUsd(s.invested_usd + s.earn_total_usd - u)}`;
+    const short = `差 ${fmtUsd(s.invested_usd + s.earn_total_usd - u)}`;
     let hint = '—';
-    if (c == null) price.append(el('span', 'lp-kpi-value', '—'), el('span', 'lp-exit-gap', `没有要卖的 ETH；${short}`));
-    else if (c > 5 * s.eth_usd) price.append(el('span', 'lp-kpi-value', '—'), el('span', 'lp-exit-gap', `ETH 太少，靠卖 ETH 补不回；${short}`));
-    else if (c === 0) { price.append(el('span', 'lp-kpi-value', '已覆盖'), el('span', 'lp-exit-gap', '不用卖 ETH，其他资产已经够本金加利息')); hint = '已覆盖'; }
+    if (c == null) price.append(el('span', 'lp-kpi-value', '—'), el('span', 'lp-exit-gap', `没有 ETH（${short}）`));
+    else if (c > 5 * s.eth_usd) price.append(el('span', 'lp-kpi-value', '—'), el('span', 'lp-exit-gap', `ETH 太少补不回（${short}）`));
+    else if (c === 0) { price.append(el('span', 'lp-kpi-value', '已覆盖'), el('span', 'lp-exit-gap', '其他资产已够本金加利息')); hint = '已覆盖'; }
     else {
       const g = c / compare[1] - 1;
-      price.append(el('span', 'lp-kpi-value', fmtUsd(c)), el('span', 'lp-exit-gap', g > 0 ? `比${compare[0]} ${fmtUsd(compare[1])} 高 ${pct(g)}` : `${compare[0]} ${fmtUsd(compare[1])} 就已经够了`));
+      price.append(el('span', 'lp-kpi-value', fmtUsd(c)), el('span', 'lp-exit-gap', g > 0 ? `高于现价 ${pct(g)}` : '现价已够'));
       hint = g > 0 ? `${fmtUsd(c)} · 比${compare[0]}高 ${pct(g)}` : `${fmtUsd(c)} · ${compare[0]}已高于它`;
     }
-    // What the pools pay besides ETH: dollars and other coins.
-    const held = Object.entries(coins), dollars = pu - held.reduce((a, [, x]) => a + x.usd, 0);
-    const paid = [pe >= 0.005 && `${fmtNum(pe, 2)} ETH`, dollars >= 0.5 && `${fmtUsd(dollars)} USDC`, ...held.filter(([, x]) => x.usd >= 0.5).map(([k, x]) => `${fmtNum(x.amount, 4)} ${k}`)].filter(Boolean);
-    const got = paid.length ? `池子给你 ${paid.join(' + ')}；加上钱包里已有的，` : '';
-    const parts = [`${sub ? sub + '。' : ''}${got}共 ${fmtNum(e, 2)} ETH、${fmtUsd(u)} 其他资产`];
-    for (const [k, x] of held) if (x.usd >= 0.5) parts.push(`${k} 按现价 ${fmtUsd(x.usd / x.amount)} 算`);
-    if (c && c <= 5 * s.eth_usd && even != null) parts.push(even === 0 ? '回本价：任何价格都不亏本金' : `回本价 ${fmtUsd(even)}`);
+    const parts = [`${sub ? sub + '。' : ''}共 ${fmtNum(e, 2)} ETH · 其他 ${fmtUsd(u)}`];
+    if (c && c <= 5 * s.eth_usd && even != null) parts.push(even === 0 ? '任何价格都不亏本金' : `仅回本 ${fmtUsd(even)}`);
     b.append(h, price, el('div', 'lp-range-sub', parts.join(' · ')));
     return { node: b, hint, dual: false };
   }
   function drawExit(s) {
-    const rows = $('exit-rows'), hint = $('exit-hint'), note = $('exit-scope');
+    const rows = $('exit-rows'), hint = $('exit-hint');
     rows.replaceChildren();
-    const multi = multiView(s);
-    note.hidden = !multi;
-    setText(note, multi ? `几个钱包合起来算；各钱包的见「${compareName()}」。` : '');
     const ps = s?.curve?.positions ?? [];
     if (!s?.curve) {
       setText($('exit-title'), '撤出后的 ETH 成本价');
-      setText($('exit-note'), '撤出后拿着全部 ETH，涨过成本价再卖：本金不亏、利息全拿。');
       rows.textContent = '—'; setText(hint, ''); return;
     }
     const now = s.eth_usd;
-    const out = !ps.length ? exitBlock(['现在没有仓位'], '', s, [0, 0], ['现价', now])
-      : exitBlock(['现在撤出', exitBelow(s) ?? `ETH ${fmtUsd(now)}`], '', s, poolOut(ps, (p) => p.pool ?? now), ['现价', now]);
+    const out = !ps.length ? exitBlock(['全拿利息目标', '现在没有仓位'], '', s, [0, 0], ['现价', now])
+      : exitBlock(['全拿利息目标', exitBelow(s)], '', s, poolOut(ps, (p) => p.pool ?? now), ['现价', now]);
     setText($('exit-title'), out.dual ? '撤出后的 ETH / BTC 成本价' : '撤出后的 ETH 成本价');
-    setText($('exit-note'), out.dual ? '撤出后拿着手里的 ETH 和 BTC，同步涨过目标价再卖：本金不亏、利息全拿。' : '撤出后拿着全部 ETH，涨过成本价再卖：本金不亏、利息全拿。');
     rows.append(out.node);
     // The row's figure follows the live prices; with old data it would only look live, so it is left out.
     setText(hint, staleHours(s) ? '' : out.hint);
@@ -1374,15 +1306,14 @@
 
   // ---------- P&L against a benchmark (USDC, original coins, or all ETH): a line around zero ----------
   const PNL_BENCH = {
-    usdc: { field: 'pnl_usd', title: '对比一直持有 USDC 的盈亏', short: '累计盈亏', note: '每天收盘时现值减去投入，0 以上表示比一直拿着 USDC 赚得多，含 ETH 涨跌。' },
-    hodl: { field: 'vs_hodl_usd', title: '对比拿着原币不动的盈亏', short: '对比原币', note: '每天收盘时现值减去原币当时的价值，0 以上表示比原样拿着赚得多，含利息、无常损失和换币。' },
-    eth: { field: 'vs_eth_usd', title: '对比一直持有 ETH 的盈亏', short: '对比一直拿 ETH', note: '每天收盘时现值减去按到账价全换成 ETH 后的价值，0 以上表示跑赢一直拿 ETH。' },
+    usdc: { field: 'pnl_usd', title: '盈亏曲线（vs USDC）', short: '累计盈亏' },
+    hodl: { field: 'vs_hodl_usd', title: '盈亏曲线（vs 原币）', short: '对比原币' },
+    eth: { field: 'vs_eth_usd', title: '盈亏曲线（vs 全拿 ETH）', short: '对比全拿 ETH' },
   };
   function drawPnl(rowsAll, sc, bench = 'usdc') {
     const meta = PNL_BENCH[bench] ?? PNL_BENCH.usdc;
     const val = (r) => r[meta.field];
     setText($('pnl-title'), meta.title);
-    setText($('pnl-note'), meta.note);
     $('pnl-bench').querySelectorAll('button[data-bench]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.bench === bench)));
     const box = $('pnl-chart');
     box.replaceChildren();
@@ -1463,16 +1394,13 @@
     const rowsDef = [
       ['投入', (r) => fmtUsd(r.invested_usd)],
       ['现值', (r) => fmtUsd(r.value_usd)],
-      ['对比一直持有 USDC', (r) => fmtSigned(r.pnl_usd), (r) => r.pnl_usd],
-      ['对比拿着原币不动', (r) => (r.vs_hodl_usd == null || emptied(r) ? '—' : fmtSigned(r.vs_hodl_usd)), (r) => (emptied(r) ? 0 : r.vs_hodl_usd)],
-      ['对比一直持有 ETH', (r) => (r.vs_eth_usd == null || emptied(r) ? '—' : fmtSigned(r.vs_eth_usd)), (r) => (emptied(r) ? 0 : r.vs_eth_usd)],
-      ['盈亏比例', (r) => (emptied(r) ? '—' : fmtPct(r.pnl_pct)), (r) => (emptied(r) ? 0 : r.pnl_pct)],
-      ['累计利息', (r) => fmtUsd(r.earn_total_usd)],
-      ['昨日利息', (r) => fmtUsd(r.yesterday_usd)],
-      ['今日至今', (r) => fmtUsd(r.today_usd)],
+      ['盈亏（vs USDC）', (r) => ({ main: fmtSigned(r.pnl_usd), sub: emptied(r) ? '' : fmtPct(r.pnl_pct) }), (r) => r.pnl_usd],
+      ['vs 原币不动', (r) => (r.vs_hodl_usd == null || emptied(r) ? '—' : fmtSigned(r.vs_hodl_usd)), (r) => (emptied(r) ? 0 : r.vs_hodl_usd)],
+      ['vs 全拿 ETH', (r) => (r.vs_eth_usd == null || emptied(r) ? '—' : fmtSigned(r.vs_eth_usd)), (r) => (emptied(r) ? 0 : r.vs_eth_usd)],
+      ['累计利息', (r) => ({ main: fmtUsd(r.earn_total_usd), sub: `昨 ${fmtUsd(r.yesterday_usd)} · 今 ${fmtUsd(r.today_usd)}` })],
       ['近 7 日年化', (r) => (r.apr_7d == null ? '—' : `${fmtRate(r.apr_7d)}${r.apr_days < 7 ? `（${r.apr_days} 天）` : ''}`)],
-      ['没卖的 AERO', (r) => fmtUsd(r.aero_unsold_usd)],
-      ['现在撤出成本价', exitCostCell],
+      ['未卖 AERO', (r) => fmtUsd(r.aero_unsold_usd)],
+      ['撤出成本价', exitCostCell],
     ];
     $('compare-body').replaceChildren(...rowsDef.map(([name, f, toneOf]) => {
       const tr = document.createElement('tr');
@@ -1508,75 +1436,40 @@
     pairSwitch.hidden = !(hasUsdc && hasBtc);
     pairSwitch.querySelectorAll('button[data-pair]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.pair === activePair)));
     const days = Math.max(...pc.pools.map((p) => p.days));
-    // Widths in Aero's convention, (high - low) / (high + low): an Aero ±10% range reads ±10.0%, like the ±3.5% label.
     const width = `±${(((pc.ratio - 1) / (pc.ratio + 1)) * 100).toFixed(1)}%`, fixedLabel = pc.fixed_label ?? null;
-    // The table reads every pool at one fixed width (Aero's ±3.5% / ±5%); the text above it, the
-    // extra a day and the alert at the positions' own width. Older data has no fixed width: then both are the position's.
-    const own = pc.default_width ? `${s.curve?.positions?.length ? `现在的仓位不在${activePair === 'btc' ? '这些 ETH/BTC ' : '这些 '}池子里` : '现在没有仓位'}，按 ${fixedLabel ?? width} 的区间` : `按${s.scope === 'total' ? '最大那个' : '你的'}仓位的区间宽度（${width}）`;
-    const ownNote = fixedLabel && !pc.default_width ? `按${s.scope === 'total' ? '最大那个' : '你'}仓位的宽度（${width}）算，${pc.ratio > pc.fixed_ratio ? '比表格里的数低' : '和表格里的数不一样'}` : '';
-    // The loss line, what a rate in the table has to clear, and the owner's own rate beside it.
     const cl = pc.cost_line, lossOk = cl?.rate != null && Boolean(fixedLabel);
     const line = $('pools-line');
     line.replaceChildren();
     line.hidden = !lossOk;
     if (lossOk) {
-      const mine = s.apr_7d == null ? ''
-        : (activePair === 'btc' ? !heldUsdc : !heldBtc) ? `你${s.apr_days && s.apr_days < 7 ? `近 ${s.apr_days} 天` : '近 7 天'}的年化是 ${fmtRate(s.apr_7d)}。`
-        : heldBtc && heldUsdc ? `你全部池子综合近 ${s.apr_days && s.apr_days < 7 ? s.apr_days : 7} 天年化是 ${fmtRate(s.apr_7d)}。` : '';
-      const volLabel = activePair === 'btc' ? 'ETH/BTC 年波动' : '年波动';
-      line.append('损耗线 ', el('b', null, fmtRate(cl.rate)), `（${volLabel} ${fmtRate(cl.vol)}）：表格里的年化要高过它才划算。${mine}`);
+      line.append('损耗线 ', el('b', null, fmtRate(cl.rate)), fixedLabel ? `（${fixedLabel}）` : '');
     }
-    // Where the money earns most, against where it is now (src/run.mjs switchTo).
     const sw = pc.switch, move = $('pools-move'), modeName = (m) => (m === 'staked' ? '质押' : '不质押');
     move.hidden = !sw;
     const name = (j) => `${j.to.chain_label} ${j.to.label} ${modeName(j.to.mode)}`;
     const same = (a, b) => Boolean(a && b && a.to.chain === b.to.chain && a.to.label === b.to.label && a.to.mode === b.to.mode);
     const payback = (j) => (j.payback_days < 0.1 ? '不到 0.1 天' : `约 ${j.payback_days.toFixed(1)} 天`);
-    // The usual (median day) and now (last 24 hours); options are judged by the lower (lib/switch.mjs).
-    const both = (j) => `${j.to.now != null ? `当前 ${fmtRate(j.to.now)}、` : ''}24 小时 ${fmtRate(j.to.recent)}、平常 ${fmtRate(j.to.median)}`;
-    const lowerOf = (j) => Math.min(j.to.median, j.to.recent ?? j.to.median);
     const pk = sw?.pick ?? sw;
-    // The fold row's hint: staying, or the pick with what holds it back.
-    const qualifier = (j) => (j.extra_day_usd == null ? '（多挣多少算不出）' : j.extra_day_usd <= 0 ? '（现在不多挣）' : !j.stable ? '（未稳定）' : !j.to.tracked ? '（看板追踪不到）' : '');
+    const qualifier = (j) => (j.extra_day_usd == null ? '（多挣多少算不出）' : j.extra_day_usd <= 0 ? '（不多挣）' : !j.stable ? '（未稳定）' : !j.to.tracked ? '（未追踪链）' : '');
     const hintPrefix = hasUsdc && hasBtc ? (activePair === 'btc' ? 'ETH/BTC · ' : 'ETH/USDC · ') : '';
-    setText($('pools-hint'), !sw ? hintPrefix.replace(/ · $/, '') : `${hintPrefix}${sw.stay || pk.here ? '最划算：就是现在这样' : `最划算：${name(pk)}${qualifier(pk)}`}`);
+    setText($('pools-hint'), !sw ? hintPrefix.replace(/ · $/, '') : `${hintPrefix}${sw.stay || pk.here ? '保持现状' : `${name(pk)}${qualifier(pk)}`}`);
     if (sw) {
       const from = [...new Set(sw.from.filter((f) => f.label).map((f) => `${f.chain_label} ${f.label} ${modeName(f.mode)}`))].join('、');
       move.replaceChildren();
-      // The one that suits the owners best (lib/switch.mjs: staying, or the pick), then the top median when it differs.
-      const nowAt = sw.current == null ? null : `${sw.current_now != null ? `当前约 ${fmtRate(sw.current_now)}、` : ''}24 小时约 ${fmtRate(sw.current_recent ?? sw.current)}、平常约 ${fmtRate(sw.current)}`;
-      if (sw.stay || pk.here) move.append('对你最划算的就是现在这样：', el('b', null, from || name(pk)), `（${nowAt ?? both(pk)}）。`);
-      else {
-        move.append('对你最划算的是 ', el('b', null, name(pk)), `：${both(pk)}`, nowAt == null ? '。' : `；你现在的仓位${nowAt}${from ? `（${from}）` : ''}。`);
-        if (pk.extra_day_usd == null) move.append('有的仓位不在比较的池子里，算不出现在挣多少。');
-        else if (pk.extra_day_usd > 0) move.append(`按两者里较低的算，换过去每天多约 ${fmtUsd(pk.extra_day_usd)}，成本约 ${fmtUsd(pk.cost_usd)}，${payback(pk)}回本。`);
-        else move.append('按两者里较低的算，换过去现在并不多挣。');
-        if (!pk.stable) {
-          const best = Math.max(...sw.from.filter((f) => f.rate != null).map((f) => f.rate));
-          const why = [pk.to.p25 != null && Number.isFinite(best) && pk.to.p25 <= best ? '它近 7 天里较差的日子还不如你现在' : null,
-            pk.weeks_compared < 2 ? '数据还不满两个 Aero 周' : pk.weeks_ahead < 2 ? `最近两个 Aero 周只领先了 ${pk.weeks_ahead} 周` : null].filter(Boolean);
-          move.append(`还不算稳定领先${why.length ? `：${why.join('，')}` : ''}。`);
+      if (sw.stay || pk.here) {
+        move.append('建议保持现状：', el('b', null, from || name(pk)), sw.current_now != null ? `（当前约 ${fmtRate(sw.current_now)}）` : '');
+      } else {
+        move.append('最优：', el('b', null, name(pk)));
+        if (pk.extra_day_usd > 0) move.append(` · 约多 ${fmtUsd(pk.extra_day_usd)}/天，${payback(pk)}回本`);
+        if (!pk.stable) move.append(' · 未稳定');
+        if (!pk.to.tracked) move.append(' · 暂未追踪该链');
+        const st = sw.steady;
+        if (st && !same(st, pk)) {
+          move.append(' · 稳健选项：', el('b', null, name(st)), `（${payback(st)}回本）`);
         }
-        if (!pk.to.tracked) move.append(`看板现在只追踪 Base 和以太坊上的仓位，换到 ${pk.to.chain_label} 后盈亏要先加上这条链才算得准。`);
       }
-      if (sw.stay ? !sw.here : !same(pk, sw)) {
-        const mine = sw.stay ? Math.min(sw.current, sw.current_recent ?? sw.current) : lowerOf(pk);
-        const lead = Math.max(0, Math.round((lowerOf(sw) - mine) * 100));
-        move.append(` 最高的是 ${name(sw)}（${both(sw)}），按较低的那个${sw.stay ? '比你现在' : ''}只高 ${lead} 个百分点，算差不多${!sw.to.tracked ? '，看板也追踪不到它' : ''}。`);
-      }
-      // The best option that meets every condition of the phone alert, when it is not the one above.
-      const st = sw.steady;
-      if (st && !same(st, pk)) {
-        move.append(' 满足提醒条件的是 ', el('b', null, name(st)),
-          `：${both(st)}，每天多约 ${fmtUsd(st.extra_day_usd)}，成本约 ${fmtUsd(st.cost_usd)}，${payback(st)}回本。`);
-      }
-      if (!pc.complete) move.append('有的池子数据还在补，补齐前结论可能会变。');
-      if (ownNote) move.append(` 这段${ownNote}。`);
     }
-    setText($('pools-note'), fixedLabel
-      ? `大字是“平常”和“24 小时”里较低的那个，按 ${fixedLabel} 宽、把 ${fmtUsd(pc.my_usd)} 全部放进去算（近 ${days} 天），“当前”按最新流动性算（同 Aero 官网口径）。${!sw && ownNote ? `换池子的手机提醒${ownNote}。` : ''}`
-      : `大字是“平常”和“24 小时”里较低的那个，${own}、把 ${fmtUsd(pc.my_usd)} 全部放进去算（近 ${days} 天），“当前”按最新流动性算（同 Aero 官网口径）。`);
-    // Bold marks the option that suits the owners best, as the text says.
+    setText($('pools-note'), `按 ${fixedLabel ?? width} · ${fmtUsd(pc.my_usd)} 测算 · 大字为当前（同 Aero 口径）`);
     const isPick = (p, mode) => Boolean(pk && !sw.stay && p.chain === pk.to.chain && p.label === pk.to.label && mode === pk.to.mode);
     const named = (p, j) => Boolean(j && p.chain === j.to.chain && p.label === j.to.label);
     const short = pc.pools.filter((p, i) => i < POOLS_SHOWN || p.here || named(p, pk) || named(p, sw) || named(p, sw?.steady));
@@ -1587,25 +1480,23 @@
       const tr = document.createElement('tr');
       const head = el('td');
       head.append(`${p.chain_label} ${p.label}`);
-      if (p.here) head.append(el('span', 'lp-chip lp-chip-here', p.here === 'staked' ? '你在这 · 已质押' : '你在这 · 未质押'));
-      if (p.stopped) head.append(el('span', 'lp-chip', '奖励已停'));
-      // Days only while a pool's data is shorter than the others' or still filling in.
-      head.append(el('span', 'lp-cell-sub', `池子 ${fmtCompact(p.tvl_usd)}${!p.days ? ' · 数据还在补' : p.days < days ? ` · ${p.days} 天` : ''}${p.days && p.missing_hours ? ' · 还在补' : ''}`));
-      if (p.stale && p.last_sample) head.append(el('span', 'lp-cell-sub', `数据停在 ${mdHm(p.last_sample)}`));
-      // The money's own cell (staked, or the fee column when not staked) has the loss line under 平常, and
-      // 平常 turns red below it: both at the table's width.
+      if (p.here) head.append(el('span', 'lp-chip lp-chip-here', p.here === 'staked' ? '持仓·已质押' : '持仓·未质押'));
+      if (p.stopped) head.append(el('span', 'lp-chip', '已停'));
+      head.append(el('span', 'lp-cell-sub', `${fmtCompact(p.tvl_usd)}${!p.days ? ' · 补齐中' : p.days < days ? ` · ${p.days}天` : ''}${p.days && p.missing_hours ? ' · 补齐中' : ''}`));
+      if (p.stale && p.last_sample) head.append(el('span', 'lp-cell-sub', `停在 ${mdHm(p.last_sample)}`));
       const held = p.here === 'staked' ? 'staked' : p.here === 'unstaked' ? 'fee' : null;
-      // The number options are compared by: the lower of the usual (median day) and the last 24 hours.
       const cell = (x, mode) => {
         const td = el('td', isPick(p, mode) ? 'lp-best' : null);
         const bar = held === mode && lossOk && p.fixed ? cl.rate : null, paired = bar != null && Number.isFinite(x.median);
-        const [usualText, barText] = paired ? ratePair(x.median, bar) : [fmtRate(x.median), fmtRate(bar)];
-        const usual = el('span', paired && x.median < bar ? 'lp-cell-sub lp-neg' : 'lp-cell-sub', `平常 ${usualText}`);
-        td.append(fmtRate(x.median == null ? null : Math.min(x.median, x.recent ?? x.median)));
-        if (x.now != null) td.append(el('span', 'lp-cell-sub', `当前 ${fmtRate(x.now)}`));
-        td.append(usual);
-        if (bar != null) td.append(el('span', 'lp-cell-sub', `损耗线 ${barText}`));
-        td.append(el('span', 'lp-cell-sub', `24 小时 ${fmtRate(x.recent)}`));
+        const [usualText] = paired ? ratePair(x.median, bar) : [fmtRate(x.median), fmtRate(bar)];
+        const mainRate = x.now != null ? x.now : (x.median == null ? null : Math.min(x.median, x.recent ?? x.median));
+        td.append(el('span', 'lp-pools-rate', fmtRate(mainRate)));
+        if (x.recent != null || x.median != null) {
+          const meta = el('span', 'lp-cell-meta');
+          if (x.recent != null) meta.append(el('span', null, `24h ${fmtRate(x.recent)}`));
+          if (x.median != null) meta.append(el('span', paired && x.median < bar ? 'lp-neg' : null, `7日 ${usualText}`));
+          td.append(meta);
+        }
         return td;
       };
       const fx = p.fixed ?? p;
@@ -1620,36 +1511,6 @@
     drawPools(current());
   });
   $('pools-more').addEventListener('click', () => { poolsAll = !poolsAll; drawPools(current()); });
-
-  // ---------- the stock pools, only listed ----------
-  const STOCKS_SHOWN = 8;
-  let stocksAll = false;
-  function drawStocks(s) {
-    const card = $('stocks'), st = s?.stock_pools;
-    card.hidden = !st?.rows.length;
-    if (card.hidden) return;
-    setText($('stocks-hint'), `${st.rows.length} 个池子`);
-    const row = (name, sub, r, chip, chipClass = 'lp-chip') => {
-      const tr = document.createElement('tr'), td = el('td');
-      td.append(name);
-      if (chip) td.append(el('span', chipClass, chip));
-      td.append(el('span', 'lp-cell-sub', sub));
-      if (r.stale && r.last_sample) td.append(el('span', 'lp-cell-sub', `数据停在 ${mdHm(r.last_sample)}`));
-      const rate = el('td');
-      rate.append(fmtRate(r.rate));
-      if (r.mode) rate.append(el('span', 'lp-cell-sub', r.mode === 'fee' ? '不质押' : '质押'), el('span', 'lp-cell-sub', `平常 ${fmtRate(r.median)}`), el('span', 'lp-cell-sub', `24 小时 ${fmtRate(r.recent)}`));
-      tr.append(td, rate, el('td', null, r.in_range_72h == null ? '—' : `${Math.round(r.in_range_72h * 100)}%`));
-      return tr;
-    };
-    const shown = stocksAll ? st.rows : st.rows.slice(0, STOCKS_SHOWN);
-    $('stocks-body').replaceChildren(
-      ...(st.ref ? [row(`${st.ref.chain_label} ${st.ref.label}`, `WETH/USDC 里最高 · 池子 ${fmtCompact(st.ref.tvl_usd)}`, st.ref, '对照', 'lp-chip lp-chip-here')] : []),
-      ...shown.map((r) => row(r.symbol, `${r.label} · 池子 ${fmtCompact(r.tvl_usd)} · ${r.days ? `${r.days} 天` : '数据还在补'}${r.days && r.missing_hours ? ' · 还在补' : ''}`, r, r.stopped ? '奖励已停' : null)));
-    const more = $('stocks-more');
-    more.hidden = st.rows.length <= STOCKS_SHOWN;
-    setText(more, stocksAll ? '收起' : `展开全部 ${st.rows.length} 个`);
-  }
-  $('stocks-more').addEventListener('click', () => { stocksAll = !stocksAll; drawStocks(current()); });
 
   // ---------- table: the newest rows, all of them on request ----------
   const DAYS_SHOWN = 14;
@@ -2015,10 +1876,10 @@
     // In 收益明细: the AERO not sold yet, and what the interest is made of.
     const unsold = s ? (s.aero_held ?? 0) + (s.aero_pending ?? 0) : null;
     put('k-aero', s?.aero_unsold_usd != null ? fmtUsd(s.aero_unsold_usd) : '—');
-    put('k-aero-sub', s ? `${fmtNum(unsold, 0)} 个，其中待领 ${fmtNum(s.aero_pending, 0)}${s.aero_usd != null ? ` · 现价 $${Number(s.aero_usd).toFixed(3)}` : ''}` : '—');
+    put('k-aero-sub', s ? `${fmtNum(unsold, 0)} 个，待领 ${fmtNum(s.aero_pending, 0)}${s.aero_usd != null ? ` · $${Number(s.aero_usd).toFixed(3)}` : ''}` : '—');
     const drift = s?.aero_drift_usd;
-    put('k-aero-drift', drift && Math.abs(drift) >= 0.5 ? `AERO 涨跌让利息${drift < 0 ? '少了' : '多了'} ${fmtUsd(Math.abs(drift))}` : '', drift);
-    put('k-earn-mix', s ? `累计利息里 ${fmtNum(s.aero_earned, 2)} 个 AERO + 手续费 ${fmtUsd(s.fees_usd)}` : '');
+    put('k-aero-drift', drift && Math.abs(drift) >= 0.5 ? ` · AERO 涨跌 ${drift < 0 ? '-' : '+'}${fmtUsd(Math.abs(drift))}` : '', drift);
+    put('k-earn-mix', s ? `累计 ${fmtNum(s.aero_earned, 2)} AERO + 手续费 ${fmtUsd(s.fees_usd)}` : '');
   }
   /* helper:start */
   const HELPER_PAIRS = [
@@ -2184,7 +2045,7 @@
     } finally {
       if (seq === helperReq) {
         helperBusy = null;
-        btn.disabled = false; btn.textContent = '刷新现价';
+        btn.disabled = false; btn.textContent = '刷新';
       }
       drawHelper();
     }
@@ -2198,7 +2059,7 @@
     if (document.activeElement !== customEl) customEl.value = HELPER_WIDTHS.includes(w) ? '' : String(w);
     const flipBtn = $('helper-flip');
     flipBtn.hidden = p.kind !== 'btc';
-    flipBtn.textContent = flip ? '切换为 BTC / ETH' : '切换为 ETH / BTC';
+    flipBtn.textContent = flip ? 'BTC/ETH ⇄' : 'ETH/BTC ⇄';
 
     const s = current();
     const ethNow = s?.eth_units_now ?? 0, wallEth = s?.eth_units_wallet ?? 0;
@@ -2212,16 +2073,17 @@
 
     const ethUsd = (live?.ref > 0 ? live.ref : s?.eth_usd) ?? 0;
     if (p.kind === 'usd') {
-      $('helper-meta').textContent = `Base / 以太坊通用 · ${p.cl} 刻度${snapFallback ? ' · 暂按上次更新价' : ''}${q?.err && !P ? ' · 读取失败，点刷新重试' : ''}`;
+      $('helper-meta').textContent = [snapFallback && '暂按上次更新价', q?.err && !P && '读取失败，点刷新重试'].filter(Boolean).join(' · ');
     } else {
       const btcUsd = ethUsd > 0 && P > 0 ? ethUsd / P : null;
       const lower = (x) => (x?.median == null ? null : Math.min(x.median, x.recent ?? x.median));
-      const top = (s?.btc_pool_compare?.pools ?? []).find((x) => !x.stale && (lower(x.fixed?.staked) != null || lower(x.fixed?.fee) != null));
-      const topS = top ? lower(top.fixed?.staked) : null, topF = top ? lower(top.fixed?.fee) : null;
+      const rateOf = (x) => x?.now ?? lower(x);
+      const top = (s?.btc_pool_compare?.pools ?? []).find((x) => !x.stale && (rateOf(x.fixed?.staked) != null || rateOf(x.fixed?.fee) != null));
+      const topS = top ? rateOf(top.fixed?.staked) : null, topF = top ? rateOf(top.fixed?.fee) : null;
       const topMode = (topF ?? -1) > (topS ?? -1) ? 'fee' : 'staked';
       const topRate = topMode === 'fee' ? topF : topS;
       const topNote = top && topRate != null ? ` · 最高 ${top.chain_label} ${top.label} ${topMode === 'fee' ? '不质押' : '质押'} ${fmtRate(topRate)}` : '';
-      $('helper-meta').textContent = `${btcUsd ? `BTC ≈ ${fmtUsd(btcUsd)} · ` : ''}cbBTC / WBTC 通用 · ${p.cl} 刻度${topNote}${q?.err && !P ? ' · 读取失败，点刷新重试' : ''}`;
+      $('helper-meta').textContent = `${btcUsd ? `BTC ${fmtUsd(btcUsd)}` : ''}${topNote}${q?.err && !P ? ' · 读取失败' : ''}`;
     }
 
     const ethIn = Math.max(0, Number($('helper-eth').value) || 0);
@@ -2238,12 +2100,12 @@
     helperLastBounds = { lo: loStr, hi: hiStr };
     $('helper-now').textContent = fmtHelperNum(r.dispNow, p.kind, flip);
     $('helper-unit').textContent = r.unit;
-    $('helper-lo-lbl').textContent = `下沿（Min · ${r.pctLo.toFixed(1)}%）`;
-    $('helper-hi-lbl').textContent = `上沿（Max · +${r.pctHi.toFixed(1)}%）`;
+    $('helper-lo-lbl').textContent = `下沿 Min (${r.pctLo.toFixed(1)}%)`;
+    $('helper-hi-lbl').textContent = `上沿 Max (+${r.pctHi.toFixed(1)}%)`;
     $('helper-lo').textContent = loStr;
     $('helper-hi').textContent = hiStr;
     $('helper-hint').textContent = `${p.label} ±${w}%：${loStr} – ${hiStr}`;
-    $('helper-ratio').textContent = `当前区间配比：WETH ${(r.ethShare * 100).toFixed(1)}% / ${p.quote} ${((1 - r.ethShare) * 100).toFixed(1)}%`;
+    $('helper-ratio').textContent = `配比 WETH ${(r.ethShare * 100).toFixed(1)}% / ${p.quote} ${((1 - r.ethShare) * 100).toFixed(1)}%`;
     const plan = $('helper-plan');
     if (r.swap) {
       const qStr = p.kind === 'usd'
@@ -2270,7 +2132,7 @@
     const sc = scope();
     drawScopes(sc);
     const lives = allLive(), s = lives.find((r) => r.scope === sc) ?? null;
-    drawHead(s); drawRange(s); drawDecide(s); drawExit(s); drawNumbers(s); drawCompare(lives, sc); drawPools(s); drawStocks(s);
+    drawHead(s); drawRange(s); drawDecide(s); drawExit(s); drawNumbers(s); drawCompare(lives, sc); drawPools(s);
     if ($('helper').open) drawHelper();
     if (D.status === 'ok') {
       const v = viewRows(D, lives, sc);
