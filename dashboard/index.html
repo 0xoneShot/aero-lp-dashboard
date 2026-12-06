@@ -143,9 +143,19 @@
   .lp-cell-meta { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 6px; font-size: 11.5px; color: var(--color-fg-muted); margin-top: 2px; }
   .lp-cell-meta .lp-neg { color: var(--color-bad); }
   .lp table.lp-pools td.lp-best .lp-pools-rate { color: var(--color-ok); }
+  .lp table.lp-pools td.lp-cell-dim { opacity: 0.48; }
+  .lp table.lp-pools td.lp-cell-dim .lp-pools-rate { font-weight: 500; }
+  .lp-pools-pick { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--color-border-line); background: rgba(127, 127, 127, 0.06); }
+  .lp-pools-pick.lp-pick-go { border-color: var(--color-ok); }
+  .lp-pools-pick-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; font-size: 13.5px; line-height: 1.4; }
+  .lp-pools-pick-sub { font-size: 12px; color: var(--color-fg-muted); line-height: 1.45; }
+  .lp-pools-pick-go { border: 1px solid var(--color-border); background: none; color: inherit; font: inherit; font-size: 12px; padding: 3px 9px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
+  .lp-pools-pick-go:hover { border-color: var(--color-fg); }
   .lp-chip { display: inline-block; white-space: nowrap; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 12px; line-height: 1.5; font-style: normal; color: var(--color-warn); border: 1px solid currentColor; }
   .lp-chip.lp-chip-here { color: var(--color-fg-muted); }
   .lp-chip.lp-chip-good { color: var(--color-ok); }
+  .lp-chip.lp-chip-muted { color: var(--color-fg-muted); }
+  .lp-chip.lp-chip-tag { font-size: 11px; padding: 0 5px; margin-left: 4px; }
   @media (max-width: 560px) {
     .lp .lp-hide-sm { display: none; }
     .lp th, .lp td { padding: 8px 5px; }
@@ -257,12 +267,12 @@
             <button type="button" data-amt="10000">$10K</button>
             <button type="button" data-amt="30000">$30K</button>
           </div>
-          <div class="lp-switch" role="group" aria-label="排序方式" id="pools-sort">
-            <button type="button" data-sort="steady">稳健</button>
-            <button type="button" data-sort="now">当前</button>
+          <div class="lp-switch" role="group" aria-label="选池模式" id="pools-sort">
+            <button type="button" data-sort="daily">每日优选</button>
+            <button type="button" data-sort="steady">7日稳健</button>
           </div>
         </div>
-        <p class="lp-move" id="pools-move" hidden></p>
+        <div class="lp-pools-pick" id="pools-move" hidden></div>
         <div class="lp-tablewrap"><table class="lp-pools"><thead><tr><th>池子</th><th>质押 AERO</th><th>不质押手续费</th></tr></thead><tbody id="pools-body"></tbody></table></div>
         <button type="button" class="lp-refresh lp-more" id="pools-more" hidden></button>
         <p class="lp-note" id="pools-note"></p>
@@ -357,7 +367,7 @@
   <details class="lp-foot-help" id="about">
     <summary>口径说明</summary>
     <ul>
-      <li>年化：表格大字为按近 3 小时有效流动性算的当前质押年化，或按近 6 小时手续费窗口（不足 3 小时有未质押流动性时退回近 24 小时）与近 3 小时有效流动性算的当前手续费年化（已过滤单刻度做市跳变与空刻度插针），下方为近 24 小时中位数（24h）与近 7 天中位数（7日），支持切换区间宽度与资金规模实时测算摊薄与日收益。</li>
+      <li>年化：「每日优选」下表格大字与排序均为当前实拿年化（质押按近 3 小时有效流动性、不质押手续费按近 6 小时窗口与近 3 小时有效流动性，不足 3 小时有未质押流动性时退回 24 小时，并过滤做市跳变与空刻度插针），自动对比换仓成本与回本时间；切到「7日稳健」时大字与排序同步切换为 min(7日, 24h)，每行淡化收益较低的一列。</li>
       <li>损耗线：按近 7 天汇率波动估算的区间无常损耗年化，年化高于它才划算。</li>
       <li>成本价：按此刻撤出后拿着手里的币，涨到目标价卖出可保本并保留全部已赚利息。</li>
       <li>更新：价格每 15 秒链上直读，持仓/利息约每 10 分钟更新，池子对比与提醒每整点更新（北京时间）。</li>
@@ -621,6 +631,89 @@
       return { kind: 'watch', altMode, altCol, curCol };
     }
     return null;
+  }
+  function estimateMoveCost(target, from, { simUsd = 0, gas1m = null } = {}) {
+    const MOVE_GAS_M = { exit: 0.30, unstake: 0.47, enter: 0.85, stake: 0.50, bridge: 0.15 }, MOVE_SWAP = 0.0005 / 2, MOVE_BRIDGE = 0.0005;
+    const gasUsd = (c, m) => (gas1m && gas1m[c] != null ? gas1m[c] : (c === 'eth' ? 2.5 : 0.02)) * m;
+    const legs = (from ?? []).filter((n) => n && n.chain && n.label);
+    const usd = Math.max(0, Number.isFinite(simUsd) ? simUsd : 0);
+    if (!legs.length) {
+      const c = gasUsd(target.chain, MOVE_GAS_M.enter + (target.mode === 'staked' ? MOVE_GAS_M.stake : 0)) + usd * MOVE_SWAP;
+      return Math.round(c * 100) / 100;
+    }
+    const tot = legs.reduce((a, n) => a + (n.usd > 0 ? n.usd : 0), 0);
+    let cost = 0;
+    for (const n of legs) {
+      const legUsd = tot > 0 && usd > 0 ? usd * ((n.usd > 0 ? n.usd : 0) / tot) : usd / legs.length;
+      if (n.chain === target.chain && n.label === target.label) {
+        if (n.mode !== target.mode) cost += gasUsd(n.chain, target.mode === 'staked' ? MOVE_GAS_M.stake : MOVE_GAS_M.unstake);
+      } else {
+        cost += gasUsd(n.chain, MOVE_GAS_M.exit + (n.mode === 'staked' ? MOVE_GAS_M.unstake : 0))
+          + gasUsd(target.chain, MOVE_GAS_M.enter + (target.mode === 'staked' ? MOVE_GAS_M.stake : 0))
+          + legUsd * MOVE_SWAP;
+        if (n.chain !== target.chain) cost += legUsd * MOVE_BRIDGE + gasUsd(n.chain, MOVE_GAS_M.bridge);
+      }
+    }
+    return Math.round(cost * 100) / 100;
+  }
+  function poolTrendTag(col) {
+    if (!col) return null;
+    if (col.now != null && col.recent != null && col.recent > 0 && col.now < col.recent * 0.65) return { kind: 'fading', label: '回落中' };
+    if (col.now != null && col.median != null && col.median > 0 && col.now >= col.median * 1.8 && (col.recent == null || col.recent >= col.median * 1.5)) return { kind: 'hot', label: '短时高息' };
+    if (col.now != null && col.recent != null && col.recent > 0 && col.now >= col.recent * 1.5) return { kind: 'spike', label: '刚冲高' };
+    if (col.median != null && (col.recent == null || col.recent >= col.median * 0.85)) return { kind: 'solid', label: '持续稳健' };
+    return null;
+  }
+  function dailyPick(rowsData, { mode = 'daily', simUsd = 0, simLossRate = null, from = null, gas1m = null, trackedChains = ['base', 'eth'] } = {}) {
+    if (!rowsData?.length) return null;
+    const rateOf = (col) => (!col ? null : mode === 'steady' ? col.steady : (col.now != null ? col.now : col.steady));
+    const synth = rowsData.filter((r) => r.p?.here).map((r) => ({ chain: r.p.chain, label: r.p.label, mode: r.p.here === 'staked' ? 'staked' : 'fee', usd: simUsd }));
+    const legs = from?.length ? from : synth;
+    let curRate = null, curDayUsd = null;
+    if (legs.length) {
+      let wSum = 0, uSum = 0, ok = true;
+      for (const n of legs) {
+        const row = n.label ? rowsData.find((x) => x.p.chain === n.chain && x.p.label === n.label) : null;
+        const m = n.mode === 'fee' ? 'fee' : 'staked';
+        const r = !row ? null : (m === 'staked' && row.p.stopped) ? 0 : rateOf(m === 'fee' ? row.fe : row.st);
+        if (r == null || !Number.isFinite(r)) { ok = false; break; }
+        const u = n.usd > 0 ? n.usd : 1;
+        wSum += r * u; uSum += u;
+      }
+      if (ok && uSum > 0) {
+        curRate = wSum / uSum;
+        if (simUsd > 0) curDayUsd = (curRate * simUsd) / 365;
+      }
+    }
+    const cands = [];
+    for (const r of rowsData) {
+      if (!r.p || r.p.stale) continue;
+      for (const m of ['staked', 'fee']) {
+        if (m === 'staked' && r.p.stopped) continue;
+        const col = m === 'fee' ? r.fe : r.st;
+        const rate = rateOf(col);
+        if (rate == null || !Number.isFinite(rate)) continue;
+        const dayUsd = simUsd > 0 ? (rate * simUsd) / 365 : null;
+        const tracked = trackedChains.includes(r.p.chain);
+        const isHere = legs.length > 0 && legs.every((n) => n.chain === r.p.chain && n.label === r.p.label && n.mode === m);
+        const samePool = legs.length > 0 && legs.every((n) => n.chain === r.p.chain && n.label === r.p.label);
+        const costUsd = estimateMoveCost({ chain: r.p.chain, label: r.p.label, mode: m }, legs, { simUsd, gas1m });
+        const extraDay = curDayUsd != null && dayUsd != null ? dayUsd - curDayUsd : null;
+        const paybackDays = extraDay != null && extraDay > 0 ? (costUsd > 0 ? costUsd / extraDay : 0) : null;
+        const netSpread = simLossRate != null ? rate - simLossRate : null;
+        const trend = poolTrendTag(col);
+        cands.push({ p: r.p, mode: m, col, rate, dayUsd, tracked, isHere, samePool, costUsd, extraDay, paybackDays, netSpread, trend });
+      }
+    }
+    if (!cands.length) return null;
+    cands.sort((a, b) => (b.rate - a.rate) || ((b.col?.steady ?? -1) - (a.col?.steady ?? -1)));
+    const top = cands[0], topTracked = cands.find((c) => c.tracked) ?? null;
+    const action = !legs.length ? 'enter'
+      : top.isHere ? 'stay_best'
+      : top.extraDay != null && top.extraDay >= 1 && top.paybackDays != null && top.paybackDays <= 1 ? 'switch'
+      : top.extraDay != null && top.extraDay >= 1 && top.paybackDays != null && top.paybackDays <= 3 ? 'consider'
+      : 'hold';
+    return { mode, top, topTracked, action, curRate, curDayUsd, hasPos: legs.length > 0 };
   }
   /* sim:end */
   const monthsText = (m) => {
@@ -1516,6 +1609,24 @@
   const POOLS_SHOWN = 3;
   const POOLS_WIDTHS_USDC = [3.5, 5, 8, 12], POOLS_WIDTHS_BTC = [3, 5, 8, 12];
   let poolsAll = false;
+  function openPoolInHelper(p, activePair, simW) {
+    const pairId = activePair === 'usdc' ? 'eth-usdc' : p.base_symbol === 'cbETH' ? 'cbeth-cbbtc' : 'eth-btc';
+    const hp = HELPER_PAIRS.find((x) => x.id === pairId) ?? HELPER_PAIRS[0];
+    const sp = p.tick_spacing || Number(/(?:^|\s)CL(\d+)$/.exec(p.label ?? '')?.[1]) || hp.spacing;
+    helperSpacingOverride = { pairId, spacing: sp, chainLabel: p.chain_label, label: p.label, poolRow: p };
+    helperState.pairId = pairId;
+    helperState.widths[hp.kind] = simW;
+    saveHelper();
+    $('helper-custom').value = '';
+    if (!$('helper').open) {
+      $('helper').open = true;
+      folds.helper = true;
+      try { localStorage.setItem(FOLDS_KEY, JSON.stringify(folds)); } catch {}
+    }
+    drawHelper();
+    readHelperQuote(false);
+    $('helper').scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+  }
   function drawPools(s) {
     const card = $('pools'), usdcPc = s?.pool_compare, btcPc = s?.btc_pool_compare;
     const hasUsdc = Boolean(usdcPc?.pools?.length), hasBtc = Boolean(btcPc?.pools?.length);
@@ -1540,6 +1651,7 @@
     const isDefaultWidth = Math.abs(simRatio - ratio0) < 1e-6;
     const myUsd0 = pc.my_usd ?? 0;
     const simUsd = view.poolAmt === 'current' ? myUsd0 : Number(view.poolAmt);
+    const mode = view.poolMode === 'steady' ? 'steady' : 'daily';
     const wSwitch = $('pools-width');
     wSwitch.dataset.pair = activePair;
     const wKey = `${activePair}:${simW}`;
@@ -1553,7 +1665,7 @@
       }));
     }
     $('pools-amt').querySelectorAll('button[data-amt]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.amt === String(view.poolAmt))));
-    $('pools-sort').querySelectorAll('button[data-sort]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.sort === view.poolSort)));
+    $('pools-sort').querySelectorAll('button[data-sort]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.sort === mode)));
 
     const days = Math.max(...pc.pools.map((p) => p.days));
     const fixedLabel = pc.fixed_label ?? null;
@@ -1566,58 +1678,123 @@
     if (lossOk) {
       line.append('损耗线 ', el('b', null, fmtRate(simLossRate)), `（±${simW}%${cl?.vol != null ? ` · 7日波动 ${fmtRate(cl.vol)}` : ''}）`);
     }
-    const sw = pc.switch, move = $('pools-move'), modeName = (m) => (m === 'staked' ? '质押' : '不质押');
-    move.hidden = !sw;
-    const name = (j) => `${j.to.chain_label} ${j.to.label} ${modeName(j.to.mode)}`;
-    const same = (a, b) => Boolean(a && b && a.to.chain === b.to.chain && a.to.label === b.to.label && a.to.mode === b.to.mode);
-    const payback = (j) => (j.payback_days < 0.1 ? '不到 0.1 天' : `约 ${j.payback_days.toFixed(1)} 天`);
-    const pk = sw?.pick ?? sw;
-    const qualifier = (j) => (j.extra_day_usd == null ? '（多挣多少算不出）' : j.extra_day_usd <= 0 ? '（不多挣）' : !j.stable ? '（未稳定）' : !j.to.tracked ? '（未追踪链）' : '');
-    const hintPrefix = hasUsdc && hasBtc ? (activePair === 'btc' ? 'ETH/BTC · ' : 'ETH/USDC · ') : '';
-    setText($('pools-hint'), !sw ? hintPrefix.replace(/ · $/, '') : `${hintPrefix}${sw.stay || pk.here ? '保持现状' : `${name(pk)}${qualifier(pk)}`}`);
-    if (sw) {
-      const from = [...new Set(sw.from.filter((f) => f.label).map((f) => `${f.chain_label} ${f.label} ${modeName(f.mode)}`))].join('、');
-      move.replaceChildren();
-      if (sw.stay || pk.here) {
-        move.append('建议保持现状：', el('b', null, from || name(pk)), sw.current_now != null ? `（当前约 ${fmtRate(sw.current_now)}）` : '');
-      } else {
-        move.append('最优：', el('b', null, name(pk)));
-        if (pk.extra_day_usd > 0) move.append(` · 约多 ${fmtUsd(pk.extra_day_usd)}/天，${payback(pk)}回本`);
-        if (!pk.stable) move.append(' · 未稳定');
-        if (!pk.to.tracked) move.append(' · 暂未追踪该链');
-        const st = sw.steady;
-        if (st && !same(st, pk)) {
-          move.append(' · 稳健选项：', el('b', null, name(st)), `（${payback(st)}回本）`);
-        }
-      }
-    }
-    setText($('pools-note'), `按 ±${simW}% · ${fmtUsd(simUsd)} 测算 · 大字为当前（质押 3h / 手续费 6h）· 点行可算区间`);
     const simOpts = { ratio0, ratio: simRatio, myUsd0, simUsd };
-    const simCol = (col, eff, mode) => {
-      if (!col) return { now: null, recent: null, median: null, steady: null, main: null, dayUsd: null, dil: null };
-      const cvt = (r) => (r == null ? null : simPoolRate(r, eff, mode, simOpts));
+    const simCol = (col, eff, colMode) => {
+      if (!col) return { now: null, recent: null, median: null, steady: null, main: null, dayUsd: null, dil: null, trend: null };
+      const cvt = (r) => (r == null ? null : simPoolRate(r, eff, colMode, simOpts));
       const now = cvt(col.now), recent = cvt(col.recent), median = cvt(col.median);
       const steady = median == null ? null : Math.min(median, recent ?? median);
-      const main = now != null ? now : steady;
+      const main = mode === 'steady' ? steady : (now != null ? now : steady);
       const dayUsd = main != null && simUsd > 0 ? (main * simUsd) / 365 : null;
-      const dil = selfDilutionShare(eff, mode, simOpts);
-      return { now, recent, median, steady, main, dayUsd, dil };
+      const dil = selfDilutionShare(eff, colMode, simOpts);
+      return { now, recent, median, steady, main, dayUsd, dil, trend: poolTrendTag({ now, recent, median }) };
     };
     const rowsData = pc.pools.map((p) => {
       const fx = p.fixed ?? p;
       const st = simCol(fx.staked, fx.eff, 'staked');
       const fe = simCol(fx.fee, fx.eff, 'fee');
       const bestSteady = Math.max(st.steady ?? -1, fe.steady ?? -1);
-      const bestNow = Math.max(st.main ?? -1, fe.main ?? -1);
-      return { p, fx, st, fe, bestSteady, bestNow };
+      const bestMain = Math.max(st.main ?? -1, fe.main ?? -1);
+      return { p, fx, st, fe, bestSteady, bestMain };
     });
-    const sorted = view.poolSort === 'now'
-      ? [...rowsData].sort((a, b) => (b.bestNow - a.bestNow) || (b.bestSteady - a.bestSteady))
-      : [...rowsData].sort((a, b) => (b.bestSteady - a.bestSteady) || (b.bestNow - a.bestNow));
-    const topNow = rowsData.reduce((best, r) => (!r.p.stale && r.bestNow > (best?.bestNow ?? -1) ? r : best), null)?.p ?? null;
-    const isPick = (p, mode) => Boolean(pk && !sw.stay && p.chain === pk.to.chain && p.label === pk.to.label && mode === pk.to.mode);
+    const sorted = mode === 'steady'
+      ? [...rowsData].sort((a, b) => (b.bestSteady - a.bestSteady) || (b.bestMain - a.bestMain))
+      : [...rowsData].sort((a, b) => (b.bestMain - a.bestMain) || (b.bestSteady - a.bestSteady));
+
+    const sw = pc.switch, move = $('pools-move'), modeName = (m) => (m === 'staked' ? '质押' : '不质押');
+    const name = (j) => `${j.to.chain_label} ${j.to.label} ${modeName(j.to.mode)}`;
+    const same = (a, b) => Boolean(a && b && a.to.chain === b.to.chain && a.to.label === b.to.label && a.to.mode === b.to.mode);
+    const payback = (j) => (j.payback_days < 0.1 ? '不到 0.1 天' : `约 ${j.payback_days.toFixed(1)} 天`);
+    const paybackText = (d) => (d < 1 / 24 ? '不到 1 小时' : d < 1 ? `约 ${Math.max(1, Math.round(d * 24))} 小时` : `约 ${d.toFixed(1)} 天`);
+    const pk = sw?.pick ?? sw;
+    const qualifier = (j) => (j.extra_day_usd == null ? '（多挣多少算不出）' : j.extra_day_usd <= 0 ? '（不多挣）' : !j.stable ? '（未稳定）' : !j.to.tracked ? '（未追踪链）' : '');
+    const hintPrefix = hasUsdc && hasBtc ? (activePair === 'btc' ? 'ETH/BTC · ' : 'ETH/USDC · ') : '';
+    const dp = dailyPick(rowsData, { mode, simUsd, simLossRate, from: sw?.from, gas1m: pc.gas_1m });
+
+    if (mode === 'daily') {
+      setText($('pools-hint'), !dp?.top ? hintPrefix.replace(/ · $/, '') : `${hintPrefix}${dp.action === 'stay_best' ? '当前就在最高息' : `今日最高：${dp.top.p.chain_label} ${dp.top.p.label} ${modeName(dp.top.mode)} ${fmtRate(dp.top.rate)}`}`);
+      move.replaceChildren();
+      if (!dp?.top) {
+        move.hidden = true;
+        move.classList.remove('lp-pick-go');
+      } else {
+        move.hidden = false;
+        move.classList.toggle('lp-pick-go', dp.action === 'switch' || dp.action === 'enter');
+        const t = dp.top, headRow = el('div', 'lp-pools-pick-head'), headTxt = el('span');
+        const prefix = dp.action === 'stay_best' ? '当前就在最高息：' : dp.action === 'switch' ? '建议换到：' : '今日最高：';
+        headTxt.append(prefix, el('b', null, `${t.p.chain_label} ${t.p.label} ${modeName(t.mode)}`), ` · ${fmtRate(t.rate)}${t.dayUsd != null ? `（≈ ${fmtUsd(t.dayUsd)}/天）` : ''}`);
+        if (t.trend && t.trend.kind !== 'solid') headTxt.append(el('span', `lp-chip lp-chip-tag${t.trend.kind === 'fading' ? ' lp-chip-muted' : ''}`, t.trend.label));
+        const goBtn = el('button', 'lp-pools-pick-go', '用助手算区间');
+        goBtn.type = 'button';
+        goBtn.addEventListener('click', () => openPoolInHelper(t.p, activePair, simW));
+        headRow.append(headTxt, goBtn);
+        move.append(headRow);
+        const subParts = [];
+        if (dp.action === 'stay_best') {
+          subParts.push('你已在当前同宽最高息位置');
+          if (t.trend?.kind === 'hot' && t.col.median != null) subParts.push(`7日 ${fmtRate(t.col.median)}，属短期热池注意跟踪`);
+        } else if (dp.hasPos && dp.curRate != null) {
+          if (t.extraDay != null && t.extraDay > 0) subParts.push(`比现仓（同宽 ${fmtRate(dp.curRate)}）多约 +${fmtUsd(t.extraDay)}/天`);
+          else if (t.extraDay != null) subParts.push(`与现仓（同宽 ${fmtRate(dp.curRate)}）持平`);
+          if (t.samePool) subParts.push(`同池切${modeName(t.mode)}仅 gas 约 ${fmtUsd(t.costUsd)}${t.paybackDays != null ? `，${paybackText(t.paybackDays)}回本` : ''}`);
+          else if (t.extraDay > 0 && t.paybackDays != null) subParts.push(`换仓约 ${fmtUsd(t.costUsd)}，${paybackText(t.paybackDays)}回本（${t.paybackDays <= 1 ? '1天内回本' : '超1天回本'}）`);
+        } else {
+          subParts.push(`估算入场成本约 ${fmtUsd(t.costUsd)}`);
+        }
+        if (!t.tracked) {
+          subParts.push(`未追踪链${dp.topTracked && dp.topTracked !== t ? `；已追踪最高：${dp.topTracked.p.chain_label} ${dp.topTracked.p.label} ${modeName(dp.topTracked.mode)} ${fmtRate(dp.topTracked.rate)}` : ''}`);
+        }
+        if (t.trend?.kind === 'hot' && dp.action !== 'stay_best' && t.col.median != null) {
+          subParts.push(`7日仅 ${fmtRate(t.col.median)}（属短时高息，留意周四换周）`);
+        }
+        if (lossOk && t.netSpread != null) {
+          subParts.push(t.netSpread >= 0 ? `高过 ±${simW}% 损耗线 +${Math.round(t.netSpread * 100)}%` : `低于 ±${simW}% 损耗线（可点更宽区间看净息差）`);
+        }
+        if (subParts.length) move.append(el('div', 'lp-pools-pick-sub', subParts.join(' · ')));
+      }
+    } else {
+      setText($('pools-hint'), !sw ? (!dp?.top ? hintPrefix.replace(/ · $/, '') : `${hintPrefix}稳健最高：${dp.top.p.chain_label} ${dp.top.p.label} ${modeName(dp.top.mode)}`) : `${hintPrefix}${sw.stay || pk.here ? '保持现状' : `${name(pk)}${qualifier(pk)}`}`);
+      move.classList.remove('lp-pick-go');
+      move.hidden = !sw && !dp?.top;
+      move.replaceChildren();
+      const ownW = pc.width_pct != null ? `±${(pc.width_pct * 100).toFixed(1)}%` : null;
+      if (sw || dp?.top) {
+        const headRow = el('div', 'lp-pools-pick-head'), headTxt = el('span');
+        if (sw) {
+          const from = [...new Set(sw.from.filter((f) => f.label).map((f) => `${f.chain_label} ${f.label} ${modeName(f.mode)}`))].join('、');
+          if (sw.stay || pk.here) {
+            headTxt.append('建议保持现状：', el('b', null, from || name(pk)), ownW || sw.current_now != null ? `（${[ownW ? `按现仓 ${ownW}` : null, sw.current_now != null ? `当前约 ${fmtRate(sw.current_now)}` : null].filter(Boolean).join(' · ')}）` : '');
+          } else {
+            headTxt.append('7日稳健最优：', el('b', null, name(pk)));
+            if (pk.extra_day_usd > 0) headTxt.append(` · 约多 ${fmtUsd(pk.extra_day_usd)}/天，${payback(pk)}回本`);
+            if (!pk.stable) headTxt.append(' · 未稳定');
+            if (!pk.to.tracked) headTxt.append(' · 暂未追踪该链');
+            const st = sw.steady;
+            if (st && !same(st, pk)) headTxt.append(' · 稳健选项：', el('b', null, name(st)), `（${payback(st)}回本）`);
+          }
+        } else {
+          const t = dp.top;
+          headTxt.append('7日稳健最高：', el('b', null, `${t.p.chain_label} ${t.p.label} ${modeName(t.mode)}`), ` · ${fmtRate(t.rate)}`);
+        }
+        headRow.append(headTxt);
+        if (dp?.top) {
+          const goBtn = el('button', 'lp-pools-pick-go', '用助手算区间');
+          goBtn.type = 'button';
+          goBtn.addEventListener('click', () => openPoolInHelper(dp.top.p, activePair, simW));
+          headRow.append(goBtn);
+        }
+        move.append(headRow);
+        if (dp?.top) {
+          const t = dp.top;
+          move.append(el('div', 'lp-pools-pick-sub', `按 ±${simW}% 稳健排名第一：${t.p.chain_label} ${t.p.label} ${modeName(t.mode)} ${fmtRate(t.rate)}${t.dayUsd != null ? `（≈ ${fmtUsd(t.dayUsd)}/天）` : ''}${t.trend && t.trend.kind !== 'solid' ? ` · ${t.trend.label}` : ''}`));
+        }
+      }
+    }
+    setText($('pools-note'), `按 ±${simW}% · ${fmtUsd(simUsd)} 测算 · ${mode === 'steady' ? '大字为 7日稳健（质押/手续费取近7日与24h较低值）' : '大字为当前实时（质押 3h / 手续费 6h）'} · 点行可算区间`);
+
+    const isPick = (p, colMode) => Boolean(dp?.top && dp.top.p === p && dp.top.mode === colMode);
     const named = (p, j) => Boolean(j && p.chain === j.to.chain && p.label === j.to.label);
-    const short = sorted.filter((r, i) => i < POOLS_SHOWN || r.p.here || r.p === topNow || named(r.p, pk) || named(r.p, sw) || named(r.p, sw?.steady));
+    const short = sorted.filter((r, i) => i < POOLS_SHOWN || r.p.here || r.p === dp?.top?.p || r.p === dp?.topTracked?.p || named(r.p, pk) || named(r.p, sw?.steady));
     const more = $('pools-more');
     more.hidden = short.length >= sorted.length;
     setText(more, poolsAll ? '收起' : `展开全部 ${sorted.length} 个池子`);
@@ -1626,31 +1803,18 @@
       const tr = document.createElement('tr');
       tr.className = 'lp-pool-click';
       tr.title = '点行用挂区间助手测算上下沿';
-      tr.addEventListener('click', () => {
-        const pairId = activePair === 'usdc' ? 'eth-usdc' : p.base_symbol === 'cbETH' ? 'cbeth-cbbtc' : 'eth-btc';
-        const hp = HELPER_PAIRS.find((x) => x.id === pairId) ?? HELPER_PAIRS[0];
-        const sp = p.tick_spacing || Number(/(?:^|\s)CL(\d+)$/.exec(p.label ?? '')?.[1]) || hp.spacing;
-        helperSpacingOverride = { pairId, spacing: sp, chainLabel: p.chain_label, label: p.label, poolRow: p };
-        helperState.pairId = pairId;
-        helperState.widths[hp.kind] = simW;
-        saveHelper();
-        $('helper-custom').value = '';
-        if (!$('helper').open) {
-          $('helper').open = true;
-          folds.helper = true;
-          try { localStorage.setItem(FOLDS_KEY, JSON.stringify(folds)); } catch {}
-        }
-        drawHelper();
-        readHelperQuote(false);
-        $('helper').scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-      });
+      tr.addEventListener('click', () => openPoolInHelper(p, activePair, simW));
+      const winCol = (r.fe.main ?? -1) > (r.st.main ?? -1) ? 'fee' : 'staked';
+      const winSim = winCol === 'fee' ? r.fe : r.st;
       const head = el('td');
       head.append(`${p.chain_label} ${p.label}`);
       if (p.here) head.append(el('span', 'lp-chip lp-chip-here', p.here === 'staked' ? '持仓·已质押' : '持仓·未质押'));
       if (p.stopped) head.append(el('span', 'lp-chip', '已停'));
       if (p.base_symbol === 'cbETH') head.append(el('span', 'lp-chip lp-chip-good', '+质押息'));
-      const checkMode = p.here === 'unstaked' ? 'fee' : p.here === 'staked' ? 'staked'
-        : (r.fe.steady ?? r.fe.main ?? -1) > (r.st.steady ?? r.st.main ?? -1) ? 'fee' : 'staked';
+      if (!p.stopped && winSim.trend && winSim.trend.kind !== 'solid') {
+        head.append(el('span', `lp-chip lp-chip-tag${winSim.trend.kind === 'fading' ? ' lp-chip-muted' : ''}`, winSim.trend.label));
+      }
+      const checkMode = p.here === 'unstaked' ? 'fee' : p.here === 'staked' ? 'staked' : winCol;
       const checkDil = checkMode === 'fee' ? r.fe.dil : r.st.dil;
       if (checkDil != null && checkDil >= 0.15) {
         head.append(el('span', 'lp-chip', `浅池·摊薄 ${Math.round(checkDil * 100)}%`));
@@ -1667,16 +1831,20 @@
       head.append(el('span', 'lp-cell-sub', subParts.join(' · ')));
       if (p.stale && p.last_sample) head.append(el('span', 'lp-cell-sub', `停在 ${mdHm(p.last_sample)}`));
       const held = p.here === 'staked' ? 'staked' : p.here === 'unstaked' ? 'fee' : null;
-      const cell = (sim, mode) => {
-        const td = el('td', isPick(p, mode) ? 'lp-best' : null);
-        const bar = held === mode && lossOk && p.fixed ? simLossRate : null, paired = bar != null && Number.isFinite(sim.median);
+      const cell = (sim, colMode) => {
+        const cls = [isPick(p, colMode) ? 'lp-best' : null, colMode !== winCol && held !== colMode ? 'lp-cell-dim' : null].filter(Boolean).join(' ');
+        const td = el('td', cls || null);
+        const bar = held === colMode && lossOk && p.fixed ? simLossRate : null, paired = bar != null && Number.isFinite(sim.median);
         const [usualText] = paired ? ratePair(sim.median, bar) : [fmtRate(sim.median), fmtRate(bar)];
         td.append(el('span', 'lp-pools-rate', fmtRate(sim.main)));
         if (simUsd > 0 && sim.dayUsd != null && sim.dayUsd >= 0.01) {
-          td.append(el('span', 'lp-cell-day', `≈ ${fmtUsd(sim.dayUsd)}/天`));
+          td.append(el('span', 'lp-cell-day', `${isPick(p, colMode) ? '最高 · ' : ''}≈ ${fmtUsd(sim.dayUsd)}/天`));
+        } else if (isPick(p, colMode)) {
+          td.append(el('span', 'lp-cell-day', mode === 'steady' ? '稳健最高' : '今日最高'));
         }
-        if (sim.recent != null || sim.median != null) {
+        if ((mode === 'steady' && sim.now != null) || sim.recent != null || sim.median != null) {
           const meta = el('span', 'lp-cell-meta');
+          if (mode === 'steady' && sim.now != null) meta.append(el('span', null, `当前 ${fmtRate(sim.now)}`));
           if (sim.recent != null) meta.append(el('span', null, `24h ${fmtRate(sim.recent)}`));
           if (sim.median != null) meta.append(el('span', paired && sim.median < bar ? 'lp-neg' : null, `7日 ${usualText}`));
           td.append(meta);
@@ -1708,7 +1876,7 @@
   });
   $('pools-sort').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-sort]'); if (!b) return;
-    view.poolSort = b.dataset.sort;
+    view.poolMode = b.dataset.sort === 'steady' ? 'steady' : 'daily';
     try { localStorage.setItem(VIEW_KEY, JSON.stringify(view)); } catch {}
     drawPools(current());
   });
@@ -1910,7 +2078,7 @@
   // ---------- by day, week or month; the last 30 / 90 days or all ----------
   // A per-viewer choice, kept in this browser only.
   const VIEW_KEY = 'aero-view';
-  const view = { period: 'day', range: 'all', bench: 'usdc', poolPair: null, poolWidthUsdc: null, poolWidthBtc: null, poolAmt: 'current', poolSort: 'steady' };
+  const view = { period: 'day', range: 'all', bench: 'usdc', poolPair: null, poolWidthUsdc: null, poolWidthBtc: null, poolAmt: 'current', poolMode: 'daily' };
   try {
     const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? '{}');
     if (['day', 'week', 'month'].includes(v.period)) view.period = v.period;
@@ -1920,7 +2088,7 @@
     if ([3.5, 5, 8, 12].includes(v.poolWidthUsdc)) view.poolWidthUsdc = v.poolWidthUsdc;
     if ([3, 5, 8, 12].includes(v.poolWidthBtc)) view.poolWidthBtc = v.poolWidthBtc;
     if (['current', 3000, 10000, 30000].includes(v.poolAmt)) view.poolAmt = v.poolAmt;
-    if (['steady', 'now'].includes(v.poolSort)) view.poolSort = v.poolSort;
+    if (['daily', 'steady'].includes(v.poolMode)) view.poolMode = v.poolMode;
   } catch {}
   $('viewbar').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;

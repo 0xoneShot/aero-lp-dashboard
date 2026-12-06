@@ -809,3 +809,101 @@ test('sim functions (perLScale, rangeLossRate, simPoolRate, selfDilutionShare, s
   assert.equal(samePoolAdvice({ fixed: { staked: { now: 1.0, recent: 1.0, median: 1.0 }, fee: { now: 1.1, recent: 1.0, median: 1.0 } } }, 'staked', 0.2), null)
 })
 
+test('estimateMoveCost, poolTrendTag, and dailyPick evaluate daily rebalance options accurately', () => {
+  const { estimateMoveCost, poolTrendTag, dailyPick } = pageFn(
+    'sim',
+    '({ estimateMoveCost, poolTrendTag, dailyPick })',
+  )
+
+  // poolTrendTag classifications
+  assert.deepEqual(poolTrendTag({ now: 0.5, recent: 1.0, median: 1.0 }), { kind: 'fading', label: '回落中' })
+  assert.deepEqual(poolTrendTag({ now: 3.3, recent: 4.4, median: 0.35 }), { kind: 'hot', label: '短时高息' })
+  assert.deepEqual(poolTrendTag({ now: 1.8, recent: 1.0, median: 1.5 }), { kind: 'spike', label: '刚冲高' })
+  assert.deepEqual(poolTrendTag({ now: 1.0, recent: 0.9, median: 1.0 }), { kind: 'solid', label: '持续稳健' })
+  assert.equal(poolTrendTag({ now: 0.9, recent: 0.7, median: 1.0 }), null)
+
+  // estimateMoveCost: enter, same-pool flip, same-chain switch, cross-chain switch
+  const gas1m = { base: 0.01, eth: 4 }
+  assert.equal(estimateMoveCost({ chain: 'base', label: 'CL10', mode: 'staked' }, [], { simUsd: 10000, gas1m }), 2.51)
+  assert.equal(
+    estimateMoveCost({ chain: 'base', label: 'CL10', mode: 'staked' }, [{ chain: 'base', label: 'CL10', mode: 'fee', usd: 10000 }], { simUsd: 10000, gas1m }),
+    0.01,
+  )
+  assert.equal(
+    estimateMoveCost({ chain: 'base', label: 'CL1', mode: 'staked' }, [{ chain: 'base', label: 'CL10', mode: 'fee', usd: 10000 }], { simUsd: 10000, gas1m }),
+    2.52,
+  )
+  assert.equal(
+    estimateMoveCost({ chain: 'base', label: 'cbETH/cbBTC CL10', mode: 'staked' }, [{ chain: 'eth', label: 'WBTC CL10', mode: 'fee', usd: 10000 }], { simUsd: 10000, gas1m }),
+    9.31,
+  )
+
+  // dailyPick in daily vs steady mode, payback tiers, untracked fallback, stale & stopped guards
+  const mkRow = (chain, label, { here = null, stopped = false, stale = false, st, fe }) => ({
+    p: { chain, chain_label: chain === 'eth' ? '以太坊' : chain === 'op' ? 'OP' : 'Base', label, here, stopped, stale },
+    st: { now: null, recent: null, median: null, steady: null, ...st },
+    fe: { now: null, recent: null, median: null, steady: null, ...fe },
+  })
+  const rows = [
+    mkRow('eth', 'WBTC CL10', {
+      here: 'unstaked',
+      st: { now: 2.43, recent: 2.46, median: 0.59, steady: 0.59 },
+      fe: { now: 1.94, recent: 3.37, median: 0.49, steady: 0.49 },
+    }),
+    mkRow('base', 'cbETH/cbBTC CL10', {
+      st: { now: 3.32, recent: 4.49, median: 0.35, steady: 0.35 },
+      fe: { now: 0.61, recent: 1.19, median: 0.22, steady: 0.22 },
+    }),
+    mkRow('base', 'cbBTC CL10', {
+      st: { now: 2.13, recent: 3.63, median: 0.47, steady: 0.47 },
+      fe: { now: 1.05, recent: 1.83, median: 0.58, steady: 0.58 },
+    }),
+  ]
+  const dPick = dailyPick(rows, { mode: 'daily', simUsd: 10000, simLossRate: 3.0, gas1m })
+  assert.equal(dPick.top.p.label, 'cbETH/cbBTC CL10')
+  assert.equal(dPick.top.mode, 'staked')
+  assert.equal(dPick.action, 'switch') // +$37.8/day vs $9.31 cost => < 1 day payback
+  assert.ok(dPick.top.paybackDays < 1)
+  assert.equal(dPick.top.trend.kind, 'hot')
+  assert.ok(Math.abs(dPick.top.netSpread - 0.32) < 1e-9)
+
+  const sPick = dailyPick(rows, { mode: 'steady', simUsd: 10000, gas1m })
+  assert.equal(sPick.top.p.label, 'WBTC CL10')
+  assert.equal(sPick.top.mode, 'staked')
+  assert.equal(sPick.top.samePool, true)
+  assert.equal(sPick.action, 'switch') // +$2.74/day vs $4.00*0.50=$2.00 cost => 0.73d <= 1d
+
+  // Explicit consider (1 < payback <= 3), hold (payback > 3), stay_best, enter
+  const rTier = [
+    mkRow('eth', 'P1', { here: 'unstaked', st: { now: 1.0, steady: 1.0 }, fe: { now: 1.0, steady: 1.0 } }),
+    mkRow('base', 'P2', { st: { now: 1.18, steady: 1.18 }, fe: { now: 0.5, steady: 0.5 } }),
+  ]
+  const considerPick = dailyPick(rTier, { mode: 'daily', simUsd: 10000, gas1m })
+  assert.equal(considerPick.action, 'consider') // +$4.93/day vs $9.31 cost => 1.89 days payback
+  const rHold = [
+    mkRow('eth', 'P1', { here: 'unstaked', st: { now: 1.0, steady: 1.0 }, fe: { now: 1.0, steady: 1.0 } }),
+    mkRow('base', 'P2', { st: { now: 1.08, steady: 1.08 }, fe: { now: 0.5, steady: 0.5 } }),
+  ]
+  assert.equal(dailyPick(rHold, { mode: 'daily', simUsd: 10000, gas1m }).action, 'hold') // +$2.19/day vs $9.31 => 4.25 days payback > 3d
+
+  const rBest = [mkRow('base', 'P2', { here: 'staked', st: { now: 2.0, steady: 2.0 }, fe: { now: 1.0, steady: 1.0 } })]
+  assert.equal(dailyPick(rBest, { mode: 'daily', simUsd: 10000, gas1m }).action, 'stay_best')
+
+  const rEnter = [mkRow('base', 'P2', { st: { now: 2.0, steady: 2.0 }, fe: { now: 1.0, steady: 1.0 } })]
+  assert.equal(dailyPick(rEnter, { mode: 'daily', simUsd: 10000, gas1m }).action, 'enter')
+
+  // Untracked top yields topTracked fallback; stale excluded; stopped staked treats curRate=0 & excludes stopped staked cand
+  const rEdge = [
+    mkRow('op', 'WBTC CL10', { st: { now: 4.0, steady: 1.0 }, fe: { now: 0.5, steady: 0.5 } }),
+    mkRow('base', 'Stale CL10', { stale: true, st: { now: 9.0, steady: 9.0 }, fe: { now: 9.0, steady: 9.0 } }),
+    mkRow('base', 'Stopped CL10', { here: 'staked', stopped: true, st: { now: 5.0, steady: 5.0 }, fe: { now: 1.2, steady: 1.2 } }),
+  ]
+  const edgePick = dailyPick(rEdge, { mode: 'daily', simUsd: 10000, gas1m })
+  assert.equal(edgePick.top.p.chain, 'op')
+  assert.equal(edgePick.topTracked.p.label, 'Stopped CL10')
+  assert.equal(edgePick.topTracked.mode, 'fee')
+  assert.equal(edgePick.curRate, 0)
+  assert.equal(edgePick.action, 'switch')
+})
+
+

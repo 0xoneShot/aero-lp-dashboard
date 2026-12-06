@@ -1069,6 +1069,11 @@ const effOut = (x) => (x ? {
   denom_staked_usd: x.denom_staked_usd == null ? null : r2(x.denom_staked_usd),
   denom_fee_usd: x.denom_fee_usd == null ? null : r2(x.denom_fee_usd),
 } : null)
+const gas1mOut = (gas, ethUsd) => Object.fromEntries(
+  Object.entries(gas ?? {})
+    .filter(([, g]) => g?.wei != null && Number.isFinite(Number(g.wei)))
+    .map(([c, g]) => [c, r6(((1e6 * Number(g.wei)) / 1e18) * (g.token === 'usd' ? 1 : ethUsd))]),
+)
 function poolCompare(keys, myUsd) {
   if (!poolCache) return null
   // Only WETH/USDC pools are compared: money in a WETH/cbBTC position counts like money outside any pool.
@@ -1140,7 +1145,7 @@ function poolCompare(keys, myUsd) {
   // The pick sees the pools in the order it always did (by its own width's numbers), so ties fall as before.
   const judged = (x) => (x.median == null ? -1 : Math.min(x.median, x.recent ?? x.median))
   const byOwn = [...pools].sort((a, b) => Math.max(judged(b.staked), judged(b.fee)) - Math.max(judged(a.staked), judged(a.fee)))
-  return { ratio: r6(ratio), width_pct: r6(Math.sqrt(ratio) - 1), default_width: !live.length, fixed_ratio: r6(COMPARE_RATIO), fixed_label: COMPARE_LABEL, cost_line, my_usd: r2(myUsd), complete, pools, switch: switchTo({
+  return { ratio: r6(ratio), width_pct: r6(Math.sqrt(ratio) - 1), default_width: !live.length, fixed_ratio: r6(COMPARE_RATIO), fixed_label: COMPARE_LABEL, cost_line, my_usd: r2(myUsd), gas_1m: gas1mOut(poolCache.gas, pNow.eth), complete, pools, switch: switchTo({
     pools: byOwn, myUsd, gas: poolCache.gas ?? {}, ethUsd: pNow.eth, tracked: (c) => c in CHAINS, chainLabel: (c) => chainOf(c)?.label ?? c,
     positions: live.map(({ x, usd }) => ({ chain: x.chain ?? 'base', pool: lc(x.pool), staked: x.staked, usd })),
   }) }
@@ -1231,7 +1236,7 @@ function btcPoolCompare(keys, valueUsd) {
   const cost_line = vol == null ? null : { days: 7, vol: r6(vol), rate: r6(rangeLoss(vol, BTC_COMPARE_RATIO)) }
   const judged = (x) => (x.median == null ? -1 : Math.min(x.median, x.recent ?? x.median))
   const byOwn = [...pools].sort((a, b) => Math.max(judged(b.staked), judged(b.fee)) - Math.max(judged(a.staked), judged(a.fee)))
-  return { ratio: r6(ratio), width_pct: r6(Math.sqrt(ratio) - 1), default_width: !live.length, fixed_ratio: r6(BTC_COMPARE_RATIO), fixed_label: BTC_COMPARE_LABEL, cost_line, my_usd: r2(myUsd), complete, pools, switch: switchTo({
+  return { ratio: r6(ratio), width_pct: r6(Math.sqrt(ratio) - 1), default_width: !live.length, fixed_ratio: r6(BTC_COMPARE_RATIO), fixed_label: BTC_COMPARE_LABEL, cost_line, my_usd: r2(myUsd), gas_1m: gas1mOut(btcPoolCache.gas ?? poolCache?.gas, pNow.eth), complete, pools, switch: switchTo({
     pools: byOwn, myUsd, gas: btcPoolCache.gas ?? poolCache?.gas ?? {}, ethUsd: pNow.eth, tracked: (c) => c in CHAINS, chainLabel: (c) => (CHAINS[c] ?? COMPARE_CHAINS[c])?.label ?? c,
     positions: live.map(({ x, usd }) => ({ chain: x.chain ?? 'base', pool: lc(x.pool), staked: x.staked, usd })),
     gap: BTC_SWITCH.gap,
