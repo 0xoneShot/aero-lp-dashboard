@@ -1,5 +1,11 @@
 # 更新日志
 
+## 1.26.1 — 2026-12-05
+
+- 修复：`24 小时` 年化改用最近 24 小时各整点年化的中位数（`lib/pools.mjs`），消除单小时流动性清空导致的空刻度插针把 `24 小时` 均值拉高、甚至倒挂超过手续费年化的问题。
+- 新增：补充与 Aero 官网同口径的**当前**瞬时年化（`now` / `当前`，基于最新活跃流动性、`stakedLiquidity` 与近几小时奖励速率 / 近 24 小时含 JIT 限幅的手续费收入），同步展示在「仓位」卡片、「哪个池子利息高」表内、换池对比摘要与同池切换提示中，并在同池高收益判定里结合最新瞬时年化交叉确认（`lib/pools.mjs`、`lib/switch.mjs`、`src/run.mjs`、`dashboard/index.html`、`README.md`）。
+- 优化：`sampleBtcPools` 复用主池子缓存（`poolCache`）里已查好的整点区块与时间戳（`src/run.mjs`），加快 OP 与 Ink 等链 `ETH/BTC` 池历史回填速度。
+
 ## 1.26.0 — 2026-12-05
 
 - 新增：跨链 `ETH/BTC` 池子收益对比（`lib/config.mjs`、`lib/pools.mjs`、`src/run.mjs`），在独立缓存 `data/cache/btc-pools.json` 采样 Base `cbBTC`/`WBTC`、以太坊 `WBTC`/`cbBTC`、OP `WBTC`、Arbitrum `WBTC`/`cbBTC` 与 Ink `kBTC` 池子的质押 AERO 与不质押手续费年化，固定按 `±5%` 对比近 7 天 `ETH/BTC` 汇率波动损耗线（`ethBtcVol`）。
