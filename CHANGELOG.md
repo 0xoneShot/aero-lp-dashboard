@@ -1,5 +1,12 @@
 # 更新日志
 
+## 1.29.0 — 2026-12-06
+
+- 统一 **池子试算宽度至策略口径**（`±3.5% / ±5% / ±8% / ±10% / ±12%`），移除不符合策略最低下限的 `±3%` 选项，并同步更新本地持久化宽度校验（`dashboard/index.html`、`test/page.test.mjs`、`README.md`）。
+- 全页统一 **完整币对命名**（`poolFullName`）：表格、顶部推荐框、换仓提示、仓位决策与挂区间助手统一展示 `以太坊 ETH/WBTC CL10`、`Base ETH/cbBTC CL10`、`Base cbETH/cbBTC CL10`、`Base ETH/USDC CL50` 等完整名称，避免多链同名池歧义（`dashboard/index.html`、`test/page.test.mjs`）。
+- 清理 **「7日稳健」与「每日优选」口径冲突及视觉噪声**：移除「7日稳健」顶部推荐框里的实时年化与 `短时高息` 冲突文案，改为展示现仓同口径 7 日稳健结论与损耗线对比；移除表格池名旁多余的短期趋势标签；「7日稳健」大字与 7 日中位数相同时不再重复展示 `7日 XX%`，持仓格低于损耗线时以红字标出；多池分仓时区分 `建议集中到`（`dashboard/index.html`、`test/page.test.mjs`、`README.md`）。
+- 打通 **`cbETH/cbBTC` 仓位全链路追踪**：`lib/curve.mjs`、`src/run.mjs`、`lib/alerts.mjs` 与 `dashboard/index.html` 支持将 `cbETH/cbBTC` 仓位按 `cbETH/ETH` 汇率折算纳入 ETH 曲线、仓位条、15 秒实时价格与手机告警，并修复 `withLivePrices` 从 `cbETH/cbBTC` 池推算 `btc_usd` 时多乘 `base_eth` 的问题（`lib/curve.mjs`、`src/run.mjs`、`lib/alerts.mjs`、`dashboard/index.html`、`test/curve-usd.test.mjs`、`test/alerts.test.mjs`、`README.md`）。
+
 ## 1.28.0 — 2026-12-06
 
 - 重构 **「哪个池子利息高」卡片为每日调仓决策视图**：新增 **`每日优选`**（默认）与 **`7日稳健`** 双模式切换，彻底统一「表格大字 = 排序依据 = 高亮推荐」，消除以往大字看当前、排序看 7 日的信号冲突（`dashboard/index.html`）。
