@@ -494,3 +494,62 @@ test('sampleBtcPools discovers multi-token BTC pools across chains, records btc 
   assert.equal(cache.pools[`base:${P2}`].wethFirst, false)
 })
 
+test('poolStats recent uses 24h hourly median (immune to empty-tick spikes) and now reflects latest liquidity & 3x JIT cap', () => {
+  const nowTs = T0 + 6 * 86400 + 600
+  // 1. Inject 3 spike intervals (100x growth) in the last 24h: median recent stays at 1.0 / 0.5.
+  const spiked = pool({ hours: 24 * 6 })
+  const ts = Object.keys(spiked.samples).map(Number).sort((a, b) => a - b)
+  let rgOff = 0n, fg0Off = 0n, fg1Off = 0n
+  for (let i = 1; i < ts.length; i++) {
+    const a = spiked.samples[ts[i - 1]], b = spiked.samples[ts[i]]
+    const curRg = BigInt(b.rg) - BigInt(a.rg) + (i > 1 ? 0n : 0n)
+    const mult = i >= ts.length - 5 && i <= ts.length - 3 ? 99n : 0n
+    const orig = pool({ hours: 24 * 6 }).samples
+    const drg = BigInt(orig[ts[i]].rg) - BigInt(orig[ts[i - 1]].rg)
+    const dfg0 = BigInt(orig[ts[i]].fg0) - BigInt(orig[ts[i - 1]].fg0)
+    const dfg1 = BigInt(orig[ts[i]].fg1) - BigInt(orig[ts[i - 1]].fg1)
+    rgOff += drg * mult; fg0Off += dfg0 * mult; fg1Off += dfg1 * mult
+    b.rg = (BigInt(orig[ts[i]].rg) + rgOff).toString()
+    b.share = ((BigInt(b.rg) * BigInt(b.staked)) / Q128).toString()
+    b.fg0 = (BigInt(orig[ts[i]].fg0) + fg0Off).toString()
+    b.fg1 = (BigInt(orig[ts[i]].fg1) + fg1Off).toString()
+  }
+  const sr = poolStats(spiked, { ratio: 1.12, nowTs })
+  assert.ok(near(sr.recent.staked, 1, 1e-6), `recent.staked=${sr.recent.staked}`)
+  assert.ok(near(sr.recent.fee, 0.5, 1e-6), `recent.fee=${sr.recent.fee}`)
+
+  // 2. When liquidity doubles at the latest sample (holding 24h fee USD constant), now.staked and now.fee halve immediately.
+  const doubled = pool({ hours: 24 * 5 })
+  const ts2 = Object.keys(doubled.samples).map(Number).sort((a, b) => a - b)
+  const prev = doubled.samples[ts2.at(-2)], last = doubled.samples[ts2.at(-1)]
+  last.staked = (BigInt(last.staked) * 2n).toString()
+  last.liq = (BigInt(last.liq) * 2n).toString()
+  last.fg0 = (BigInt(prev.fg0) + ((BigInt(last.fg0) - BigInt(prev.fg0)) * 2n) / 3n).toString()
+  last.fg1 = (BigInt(prev.fg1) + ((BigInt(last.fg1) - BigInt(prev.fg1)) * 2n) / 3n).toString()
+  const sd = poolStats(doubled, { ratio: 1.12, nowTs: T0 + 5 * 86400 + 600 })
+  assert.ok(near(sd.now.staked, 0.5, 1e-4), `now.staked=${sd.now.staked}`)
+  assert.ok(near(sd.now.fee, 0.25, 1e-4), `now.fee=${sd.now.fee}`)
+
+  // 3. When emissions triple over the newest 3 hours, now.staked updates to 3.0 while recent stays 1.0.
+  const tripledLast3 = pool({ hours: 24 * 5 })
+  const ts3 = Object.keys(tripledLast3.samples).map(Number).sort((a, b) => a - b)
+  const orig3 = pool({ hours: 24 * 5 }).samples
+  let extra = 0n
+  for (let i = ts3.length - 3; i < ts3.length; i++) {
+    const drg = BigInt(orig3[ts3[i]].rg) - BigInt(orig3[ts3[i - 1]].rg)
+    extra += drg * 2n
+    tripledLast3.samples[ts3[i]].rg = (BigInt(orig3[ts3[i]].rg) + extra).toString()
+    tripledLast3.samples[ts3[i]].share = ((BigInt(tripledLast3.samples[ts3[i]].rg) * BigInt(tripledLast3.samples[ts3[i]].staked)) / Q128).toString()
+  }
+  const st3 = poolStats(tripledLast3, { ratio: 1.12, nowTs: T0 + 5 * 86400 + 600 })
+  assert.ok(near(st3.now.staked, 3, 1e-4), `now.staked=${st3.now.staked}`)
+  assert.ok(near(st3.recent.staked, 1, 1e-6), `recent.staked=${st3.recent.staked}`)
+
+  // 4. 20x liquidity spike in the last 24h is capped at 3 * lMed per interval for now.fee.
+  const jit = pool({ hours: 24 * 5 })
+  const ts4 = Object.keys(jit.samples).map(Number).sort((a, b) => a - b)
+  // Sample i = ts4.length - 10 at 39x gives lMid = (1 + 39)/2 = 20x on its two adjacent intervals: (22*1 + 2*3)/24.
+  jit.samples[ts4[ts4.length - 10]].liq = (BigInt(jit.samples[ts4[ts4.length - 10]].liq) * 39n).toString()
+  const sj = poolStats(jit, { ratio: 1.12, nowTs: T0 + 5 * 86400 + 600 })
+  assert.ok(near(sj.now.fee, 0.5 * (22 + 6) / 24, 1e-4), `now.fee=${sj.now.fee}`)
+})

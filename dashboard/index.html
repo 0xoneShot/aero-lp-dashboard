@@ -374,7 +374,7 @@
           <ul>
             <li>质押只拿 AERO 奖励（以太坊等链发 xAERO，按 AERO 算），不质押只拿手续费，二选一；两边哪个高就可以做哪个（同池换边只要质押或取消质押一笔交易）。</li>
             <li>「哪个池子利息高」支持切换 <b>ETH / USDC</b>（固定按 ±3.5% 算）和 <b>ETH / BTC</b>（跨 Base、以太坊、OP、Arbitrum、Ink 对比，固定按 ±5% 算，损耗线按近 7 天 ETH/BTC 汇率波动算）。都已算上把钱放进去后被摊薄的部分，换了仓位或隔几天再看都能直接比。</li>
-            <li>平常：近 7 天每天年化的中位数。大字是平常和 24 小时里较低的那个：资金涌进来、收益被摊薄时马上看得出，某一天暴涨也不会被当真。都假设仓位一直在区间正中，实际还要看在区间内的时间。</li>
+            <li>当前：按最新流动性与近几小时奖励/24 小时手续费推算的瞬时年化（同 Aero 官网口径）；24 小时：最近 24 小时各整点年化的中位数（可避开单小时空刻度插针）；平常：近 7 天每天年化的中位数。表格大字取“平常”和“24 小时”里较低的那个，避免刚涌入资金时高估，也避免某小时插针失真；都假设仓位一直在区间正中，实际还要看在区间内的时间。</li>
             <li>损耗线：按近 7 天对应汇率波动，固定宽度的仓位在区间里时，平均每年比拿着原币不动少赚多少；表格里的年化要高过它才划算。仓位卡片顶部会直接列出你持有的池子当前“平常 · 损耗线”和连续多久；若 ETH/BTC 同池另一边或另一条链明显更高，或连续 3 天低于损耗线，看板和手机都会给出提示。</li>
             <li>出区间多久与提醒：从每小时的整点更新第一次看到仓位出区间算起（刚出区间的头一个小时，这一行可能还没出现），满 24 小时手机会提醒。涨出区间（全是 USDC）时，平常高过损耗线就写按现价重挂的上下沿（和原来一样宽，对齐池子的刻度）和先换多少，低于写“放回去不划算”。跌出区间（全是 ETH）或者已经撤出、钱包里拿着 ETH 等着时，门槛更高：优先看 Base 和以太坊两条已追踪链，平常要连续满 3 天高过损耗线至少 80 个百分点、且最近 24 小时也高于损耗线才建议放回去（原池子没达标但另一条已追踪链达标时也会提示），并按你的 ETH 成本价给出预计磨底月数，以及 40% 分仓（留 60% ETH 守成本价）和全仓各自先换多少 ETH 成 USDC；没达标时先拿着 ETH，等条件达标后手机会主动提醒。在区间内时，若平常连续满 3 天低于损耗线且最近 24 小时也低于损耗线，会发一条温和预警提示可考虑撤出或出界后暂缓重挂。做 40% 分仓进池、钱包里仍留着明显 ETH 仓位守成本价时，「ETH 涨到成本价以上」提醒照常生效。要换多少只算撤出来的仓位（或钱包里的 ETH），奖励不动。</li>
             <li>挂单：开仓时价格不在区间里、只放了一种币的仓位，比如只放 USDC 挂在现价下面、等跌下来买 ETH，或者只放 ETH 挂在上面、等涨上去卖。看板按挂单写：从哪个价开始成交，全部成交能换多少、均价多少（区间上下沿的几何平均）。它本来就在区间外等着，所以不数出区间多久、不写重挂；手机在开始成交、全部成交、回到挂单区间和回到未成交时各提醒一次。按开仓那一笔认，之后只补一种币不算；看板记录以前开的、从没追踪的地址转来的认不出，按普通仓位写（网页加的地址转给原有钱包的也认不出：原有钱包的账只认它们自己）。</li>
@@ -970,17 +970,21 @@
       const { usual, stopped } = putBackRates(p, bpc.cost_line);
       const known = Number.isFinite(usual);
       const [u, l] = known ? ratePair(usual, bLine) : [stopped ? '已停' : '—', fmtRate(bLine)];
+      const altMode = mode === 'staked' ? 'fee' : 'staked', altCol = p.fixed[altMode], curCol = p.fixed[mode];
       const n = el('p');
-      n.append(`${p.chain_label} ${p.label}（${mode === 'fee' ? '不质押' : '质押'}）：平常 `,
-        el('b', known && usual < bLine ? 'lp-neg' : null, u), ' · 损耗线 ', el('b', null, l), `（都按 ${bpc.fixed_label}）`);
+      n.append(`${p.chain_label} ${p.label}（${mode === 'fee' ? '不质押' : '质押'}）：`,
+        ...(curCol?.now != null ? ['当前 ', el('b', null, fmtRate(curCol.now)), ' · '] : []),
+        '平常 ', el('b', known && usual < bLine ? 'lp-neg' : null, u), ' · 损耗线 ', el('b', null, l), `（都按 ${bpc.fixed_label}）`);
       box.append(n);
       const run = known ? runText(p.fixed.run?.[mode]) : '';
       if (run) box.append(el('p', 'lp-run', run));
-      const altMode = mode === 'staked' ? 'fee' : 'staked', altCol = p.fixed[altMode], curCol = p.fixed[mode];
       const altR = lowerOfCol(altCol), curR = stopped ? 0 : lowerOfCol(curCol);
-      if (altR != null && (stopped || (curR != null && altR - curR >= 0.15))) {
+      const altNowHot = altCol?.now != null && curCol?.now != null && altCol?.recent != null && curCol?.recent != null
+        && altCol.now - curCol.now >= 0.15 && altCol.recent - curCol.recent >= 0.15;
+      const altUsualHot = altR != null && curR != null && altR - curR >= 0.15 && (altCol?.now == null || curCol?.now == null || altCol.now >= curCol.now);
+      if ((stopped && (altR != null || altCol?.recent != null || altCol?.now != null)) || altNowHot || altUsualHot) {
         const opp = altMode === 'fee' ? '不质押（手续费）' : '质押（AERO）', act = altMode === 'fee' ? '取消质押' : '质押';
-        box.append(el('p', `lp-act ${stopped ? 'lp-act-due' : 'lp-act-wait'}`, `同池${opp}更高：平常 ${fmtRate(altCol.median)}、24 小时 ${fmtRate(altCol.recent)}（在原池${act}即可，不用撤出）。`));
+        box.append(el('p', `lp-act ${stopped ? 'lp-act-due' : 'lp-act-wait'}`, `同池${opp}更高：${altCol.now != null ? `当前 ${fmtRate(altCol.now)}、` : ''}24 小时 ${fmtRate(altCol.recent)}、平常 ${fmtRate(altCol.median)}（在原池${act}即可，不用撤出）。`));
       }
       if (eligiblePool(p) && btcIn.some((r) => (r.chain ?? 'base') === (p.chain ?? 'base') && r.pool_address?.toLowerCase() === p.pool_address?.toLowerCase())) {
         const uw = underWater(p, bpc.cost_line, { mode });
@@ -1529,7 +1533,7 @@
     const same = (a, b) => Boolean(a && b && a.to.chain === b.to.chain && a.to.label === b.to.label && a.to.mode === b.to.mode);
     const payback = (j) => (j.payback_days < 0.1 ? '不到 0.1 天' : `约 ${j.payback_days.toFixed(1)} 天`);
     // The usual (median day) and now (last 24 hours); options are judged by the lower (lib/switch.mjs).
-    const both = (j) => `平常 ${fmtRate(j.to.median)}、24 小时 ${fmtRate(j.to.recent)}`;
+    const both = (j) => `${j.to.now != null ? `当前 ${fmtRate(j.to.now)}、` : ''}24 小时 ${fmtRate(j.to.recent)}、平常 ${fmtRate(j.to.median)}`;
     const lowerOf = (j) => Math.min(j.to.median, j.to.recent ?? j.to.median);
     const pk = sw?.pick ?? sw;
     // The fold row's hint: staying, or the pick with what holds it back.
@@ -1540,7 +1544,7 @@
       const from = [...new Set(sw.from.filter((f) => f.label).map((f) => `${f.chain_label} ${f.label} ${modeName(f.mode)}`))].join('、');
       move.replaceChildren();
       // The one that suits the owners best (lib/switch.mjs: staying, or the pick), then the top median when it differs.
-      const nowAt = sw.current == null ? null : `平常约 ${fmtRate(sw.current)}、24 小时约 ${fmtRate(sw.current_recent ?? sw.current)}`;
+      const nowAt = sw.current == null ? null : `${sw.current_now != null ? `当前约 ${fmtRate(sw.current_now)}、` : ''}24 小时约 ${fmtRate(sw.current_recent ?? sw.current)}、平常约 ${fmtRate(sw.current)}`;
       if (sw.stay || pk.here) move.append('对你最划算的就是现在这样：', el('b', null, from || name(pk)), `（${nowAt ?? both(pk)}）。`);
       else {
         move.append('对你最划算的是 ', el('b', null, name(pk)), `：${both(pk)}`, nowAt == null ? '。' : `；你现在的仓位${nowAt}${from ? `（${from}）` : ''}。`);
@@ -1570,8 +1574,8 @@
       if (ownNote) move.append(` 这段${ownNote}。`);
     }
     setText($('pools-note'), fixedLabel
-      ? `大字是“平常”和“24 小时”里较低的那个，按 ${fixedLabel} 宽、把 ${fmtUsd(pc.my_usd)} 全部放进去算（近 ${days} 天）。${!sw && ownNote ? `换池子的手机提醒${ownNote}。` : ''}`
-      : `大字是“平常”和“24 小时”里较低的那个，${own}、把 ${fmtUsd(pc.my_usd)} 全部放进去算（近 ${days} 天）。`);
+      ? `大字是“平常”和“24 小时”里较低的那个，按 ${fixedLabel} 宽、把 ${fmtUsd(pc.my_usd)} 全部放进去算（近 ${days} 天），“当前”按最新流动性算（同 Aero 官网口径）。${!sw && ownNote ? `换池子的手机提醒${ownNote}。` : ''}`
+      : `大字是“平常”和“24 小时”里较低的那个，${own}、把 ${fmtUsd(pc.my_usd)} 全部放进去算（近 ${days} 天），“当前”按最新流动性算（同 Aero 官网口径）。`);
     // Bold marks the option that suits the owners best, as the text says.
     const isPick = (p, mode) => Boolean(pk && !sw.stay && p.chain === pk.to.chain && p.label === pk.to.label && mode === pk.to.mode);
     const named = (p, j) => Boolean(j && p.chain === j.to.chain && p.label === j.to.label);
@@ -1597,7 +1601,9 @@
         const bar = held === mode && lossOk && p.fixed ? cl.rate : null, paired = bar != null && Number.isFinite(x.median);
         const [usualText, barText] = paired ? ratePair(x.median, bar) : [fmtRate(x.median), fmtRate(bar)];
         const usual = el('span', paired && x.median < bar ? 'lp-cell-sub lp-neg' : 'lp-cell-sub', `平常 ${usualText}`);
-        td.append(fmtRate(x.median == null ? null : Math.min(x.median, x.recent ?? x.median)), usual);
+        td.append(fmtRate(x.median == null ? null : Math.min(x.median, x.recent ?? x.median)));
+        if (x.now != null) td.append(el('span', 'lp-cell-sub', `当前 ${fmtRate(x.now)}`));
+        td.append(usual);
         if (bar != null) td.append(el('span', 'lp-cell-sub', `损耗线 ${barText}`));
         td.append(el('span', 'lp-cell-sub', `24 小时 ${fmtRate(x.recent)}`));
         return td;

@@ -497,8 +497,15 @@ if (!FRESH) {
       log(`pools: not compared this run (${(err.shortMessage ?? err.message).slice(0, 200)})`)
     }
     try {
+      const knownBlocks = new Map()
+      for (const e of Object.values(poolCache?.pools ?? {})) {
+        for (const [t, s] of Object.entries(e.samples ?? {})) {
+          if (s?.block != null && s?.ts != null) knownBlocks.set(`${e.chain}:${t}`, { block: s.block, ts: s.ts })
+        }
+      }
       const r = await sampleBtcPools({
-        chains, file: BTC_POOLS_FILE, pmap, log, deadline: Math.min(Date.now() + 5 * 60e3, SOFT_END - 60e3),
+        chains: chains.map((x) => ({ ...x, blockAt: async (t) => knownBlocks.get(`${x.chain.key}:${t}`) ?? x.blockAt(t) })),
+        file: BTC_POOLS_FILE, pmap, log, deadline: Math.min(Date.now() + 7 * 60e3, SOFT_END - 60e3),
         priceAt: async (t) => { const p = await pricesAt((await atBase(t)).block); return { aero: p.aero, eth: p.eth, btc: p[BTC_FEED] ?? null } },
       })
       btcPoolCache = r.cache
@@ -1098,8 +1105,8 @@ function poolCompare(keys, myUsd) {
     const ch = CHAINS[e.chain] ?? COMPARE_CHAINS[e.chain]
     const stopped = st.quietHours >= 3
     const ageH = st.last ? Math.max(0, Math.floor((nowTs - st.last.ts) / 3600)) : null
-    const staked = (x) => ({ ...Object.fromEntries(Object.entries(x.staked).map(([f, v]) => [f, stopped ? null : rate(v)])), recent: stopped ? null : rate(x.recent.staked) })
-    const fee = (x) => ({ ...Object.fromEntries(Object.entries(x.fee).map(([f, v]) => [f, rate(v)])), recent: rate(x.recent.fee) })
+    const staked = (x) => ({ ...Object.fromEntries(Object.entries(x.staked).map(([f, v]) => [f, stopped ? null : rate(v)])), recent: stopped ? null : rate(x.recent.staked), now: stopped ? null : rate(x.now?.staked) })
+    const fee = (x) => ({ ...Object.fromEntries(Object.entries(x.fee).map(([f, v]) => [f, rate(v)])), recent: rate(x.recent.fee), now: rate(x.now?.fee) })
     return {
       chain: e.chain, chain_label: ch?.label ?? e.chain, label: `CL${e.tickSpacing}`, pool_address: e.address, invert: !e.wethFirst, here: mine ? (mine.staked > 0 ? 'staked' : 'unstaked') : null,
       tvl_usd: r2(units(e.tvl.weth, 18) * pNow.eth + units(e.tvl.usdc, 6)), staked_share: rate(st.last?.stakedShare), missing_hours: e.missing ?? null,
@@ -1173,8 +1180,8 @@ function btcPoolCompare(keys, valueUsd) {
     const ch = CHAINS[e.chain] ?? COMPARE_CHAINS[e.chain]
     const stopped = st.quietHours >= 3
     const ageH = st.last ? Math.max(0, Math.floor((nowTs - st.last.ts) / 3600)) : null
-    const staked = (x) => ({ ...Object.fromEntries(Object.entries(x.staked).map(([f, v]) => [f, stopped ? null : rate(v)])), recent: stopped ? null : rate(x.recent.staked) })
-    const fee = (x) => ({ ...Object.fromEntries(Object.entries(x.fee).map(([f, v]) => [f, rate(v)])), recent: rate(x.recent.fee) })
+    const staked = (x) => ({ ...Object.fromEntries(Object.entries(x.staked).map(([f, v]) => [f, stopped ? null : rate(v)])), recent: stopped ? null : rate(x.recent.staked), now: stopped ? null : rate(x.now?.staked) })
+    const fee = (x) => ({ ...Object.fromEntries(Object.entries(x.fee).map(([f, v]) => [f, rate(v)])), recent: rate(x.recent.fee), now: rate(x.now?.fee) })
     return {
       chain: e.chain, chain_label: ch?.label ?? e.chain, label: `${e.quoteSymbol} CL${e.tickSpacing}`, quote_symbol: e.quoteSymbol, tick_spacing: e.tickSpacing,
       pool_address: e.address, invert: !e.wethFirst, here: mine ? (mine.staked > 0 ? 'staked' : 'unstaked') : null,

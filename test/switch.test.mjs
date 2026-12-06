@@ -102,3 +102,22 @@ test('the option holding most of the money is preferred only if moving the rest 
   assert.equal(name(sw.pick), 'eth:CL50:staked')
   assert.ok(sw.pick.gap > 0)
 })
+
+test('switchTo passes current-liquidity now and weighted current_now without changing pick or stay', () => {
+  const withNow = (r, nowStaked, nowFee) => ({ ...r, staked: { ...r.staked, now: nowStaked }, fee: { ...r.fee, now: nowFee } })
+  const pools = [
+    withNow(row('eth', 'CL50', 1.6, 0.58, { recentStaked: 0.62, recentFee: 0.50 }), 0.40, 0.90),
+    withNow(row('base', 'CL100', 0.9, 0.78, { recentStaked: 0.35, recentFee: 0.30 }), 0.20, 0.40),
+  ]
+  const sw = run(pools, [at('eth', 'CL50', false, 30000), at('base', 'CL100', true, 10000)], 40000)
+  assert.equal(sw.pick.to.now, 0.4)
+  // Weighted average of 0.90 (30k unstaked on eth CL50) and 0.20 (10k staked on base CL100) = 0.725
+  assert.equal(sw.current_now, 0.725)
+  // Missing now on any held option yields null current_now while keeping score/pick intact.
+  const partial = [pools[0], row('base', 'CL100', 0.9, 0.78, { recentStaked: 0.35, recentFee: 0.30 })]
+  const swPartial = run(partial, [at('eth', 'CL50', false, 30000), at('base', 'CL100', true, 10000)], 40000)
+  assert.equal(swPartial.current_now, null)
+  assert.equal(swPartial.pick.to.now, 0.4)
+  assert.equal(name(swPartial.pick), name(sw.pick))
+})
+
