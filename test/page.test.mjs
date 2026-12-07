@@ -991,6 +991,7 @@ test('poolFullName, partialHere dailyPick consolidation, and 3.5%+ unified pool 
   assert.ok(page.includes('if ([3.5, 5, 8, 10, 12].includes(v.poolWidthBtc))'))
   assert.ok(!page.includes('POOLS_WIDTHS_BTC'))
   assert.ok(!page.includes('POOLS_WIDTHS_USDC'))
+  assert.ok(page.indexOf('id="pools-note"') < page.indexOf('class="lp-pools"'))
 })
 
 

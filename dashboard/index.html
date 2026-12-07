@@ -274,9 +274,9 @@
           </div>
         </div>
         <div class="lp-pools-pick" id="pools-move" hidden></div>
+        <p class="lp-note" id="pools-note"></p>
         <div class="lp-tablewrap"><table class="lp-pools"><thead><tr><th>池子</th><th>质押 AERO</th><th>不质押手续费</th></tr></thead><tbody id="pools-body"></tbody></table></div>
         <button type="button" class="lp-refresh lp-more" id="pools-more" hidden></button>
-        <p class="lp-note" id="pools-note"></p>
       </div>
     </details>
 
@@ -1860,7 +1860,9 @@
         if (steadyParts.length) move.append(el('div', 'lp-pools-pick-sub', steadyParts.join(' · ')));
       }
     }
-    setText($('pools-note'), `按 ±${simW}% · ${fmtUsd(simUsd)} 测算 · ${mode === 'steady' ? '大字为 7日稳健（质押/手续费取近7日与24h较低值）' : `大字为 24h 确认（取当前实时与近24h较低值；跨池领先 ≥ ${Math.round(dailyMinGap * 100)}% 且 1 天内回本才建议换）`} · 点行可算区间`);
+    setText($('pools-note'), mode === 'steady'
+      ? `大字 = 7日与 24h 取低（按 ±${simW}% · ${fmtUsd(simUsd)}）· 点行算区间`
+      : `大字 = 当前与 24h 取低（跨池领先 ≥ ${Math.round(dailyMinGap * 100)}% 且 1 天回本建议换）· 点行算区间`);
 
     const isPick = (p, colMode) => Boolean(dp?.top && dp.top.p === p && dp.top.mode === colMode);
     const named = (p, j) => Boolean(j && p.chain === j.to.chain && p.label === j.to.label);
@@ -1910,16 +1912,13 @@
         } else if (isPick(p, colMode)) {
           td.append(el('span', 'lp-cell-day', mode === 'steady' ? '稳健最高' : '24h最高'));
         }
-        const showNow = sim.now != null && (mode === 'steady' || sim.main == null || Math.abs(sim.now - sim.main) > 1e-4);
-        const showRecent = sim.recent != null && (mode === 'steady' || sim.main == null || Math.abs(sim.recent - sim.main) > 1e-4);
-        const showMedian = sim.median != null && (mode !== 'steady' || sim.steady == null || Math.abs(sim.steady - sim.median) > 1e-4);
         const showPending = mode === 'daily' && !sim.confirmed && sim.main != null;
-        if (showNow || showRecent || showMedian || showPending) {
+        if (sim.now != null || sim.recent != null || sim.median != null || showPending) {
           const meta = el('span', 'lp-cell-meta');
           if (showPending) meta.append(el('span', null, '待24h确认'));
-          if (showNow) meta.append(el('span', null, `当前 ${fmtRate(sim.now)}`));
-          if (showRecent) meta.append(el('span', null, `24h ${fmtRate(sim.recent)}`));
-          if (showMedian) meta.append(el('span', paired && sim.median < bar ? 'lp-neg' : null, `7日 ${usualText}`));
+          if (sim.now != null) meta.append(el('span', null, `当前 ${fmtRate(sim.now)}`));
+          if (sim.recent != null) meta.append(el('span', null, `24h ${fmtRate(sim.recent)}`));
+          if (sim.median != null) meta.append(el('span', paired && sim.median < bar ? 'lp-neg' : null, `7日 ${usualText}`));
           td.append(meta);
         }
         return td;
