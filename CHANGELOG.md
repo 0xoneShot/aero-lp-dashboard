@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.30.1 — 2026-12-07
+
+- 优化 **「每日优选」选池口径为 24h 双确认并加入换仓防抖带**：表格大字、排序与顶部推荐统一按 `min(当前实时, 24h 中位数)` 计算，短时 3h/6h 插针不会追高、资金涌入摊薄或奖励停发也会立即反映，无 24h 数据的新池标出 `待24h确认` 且不抢占首位或触发换仓；跨池/跨链须确认领先现仓 ≥ 25 个百分点（ETH/BTC 池 ≥ 15 个百分点、同池切质押/不质押 ≥ 15 个百分点）且按确认利差 1 天内回本才亮绿框建议换仓，否则平静显示保持现状；表格小字仅显示与大字不同的 `当前` / `24h` / `7日`（`dashboard/index.html`、`test/page.test.mjs`、`README.md`）。
+
 ## 1.30.0 — 2026-12-06
 
 - 新增 **Optimism (`op`) 与 Arc (`arc`) 全链路钱包追踪**（自北京时间 `2026-12-06 00:00` 起）：将两条链从 `COMPARE_CHAINS` 升级至 `CHAINS`，覆盖区块扫描、账本分类、日终快照、HODL/ETH 曲线与盈亏核算、跨链配对（新增 `peerChain` 精确标注来源/去向链名）、15 秒实时价格刷新、手机提醒、区块浏览器链接及网页加地址准入（`lib/config.mjs`、`lib/rpc.mjs`、`lib/crosschain.mjs`、`src/run.mjs`、`lib/alerts.mjs`、`scripts/alerts.mjs`、`scripts/requests.mjs`、`dashboard/index.html`、`site/shell.html`、`README.md`）。
