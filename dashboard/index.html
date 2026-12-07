@@ -665,9 +665,19 @@
     if (col.median != null && (col.recent == null || col.recent >= col.median * 0.85)) return { kind: 'solid', label: '持续稳健' };
     return null;
   }
-  function dailyPick(rowsData, { mode = 'daily', simUsd = 0, simLossRate = null, from = null, gas1m = null, trackedChains = ['base', 'eth', 'op', 'arc'] } = {}) {
+  function dailyRate(col) {
+    if (!col) return null;
+    const now = Number.isFinite(col.now) ? col.now : null;
+    const rec = Number.isFinite(col.recent) ? col.recent : null;
+    if (now != null && rec != null) return Math.min(now, rec);
+    if (rec != null) return rec;
+    if (now != null) return now;
+    return Number.isFinite(col.steady) ? col.steady : null;
+  }
+  function dailyPick(rowsData, { mode = 'daily', simUsd = 0, simLossRate = null, from = null, gas1m = null, trackedChains = ['base', 'eth', 'op', 'arc'], minGap = 0.25, samePoolGap = 0.15 } = {}) {
     if (!rowsData?.length) return null;
-    const rateOf = (col) => (!col ? null : mode === 'steady' ? col.steady : (col.now != null ? col.now : col.steady));
+    const rateOf = (col) => (!col ? null : mode === 'steady' ? col.steady : dailyRate(col));
+    const confirmedOf = (col) => Boolean(col && (mode === 'steady' ? (Number.isFinite(col.median) && Number.isFinite(col.recent)) : Number.isFinite(col.recent)));
     const synth = rowsData.filter((r) => r.p?.here).map((r) => ({ chain: r.p.chain, label: r.p.label, mode: r.p.here === 'staked' ? 'staked' : 'fee', usd: simUsd }));
     const legs = from?.length ? from : synth;
     let curRate = null, curDayUsd = null;
@@ -694,26 +704,31 @@
         const col = m === 'fee' ? r.fe : r.st;
         const rate = rateOf(col);
         if (rate == null || !Number.isFinite(rate)) continue;
+        const confirmed = confirmedOf(col);
         const dayUsd = simUsd > 0 ? (rate * simUsd) / 365 : null;
         const tracked = trackedChains.includes(r.p.chain);
         const isHere = legs.length > 0 && legs.every((n) => n.chain === r.p.chain && n.label === r.p.label && n.mode === m);
         const samePool = legs.length > 0 && legs.every((n) => n.chain === r.p.chain && n.label === r.p.label);
         const costUsd = estimateMoveCost({ chain: r.p.chain, label: r.p.label, mode: m }, legs, { simUsd, gas1m });
         const partialHere = legs.length > 0 && !isHere && legs.some((n) => n.chain === r.p.chain && n.label === r.p.label && n.mode === m);
+        const rateGap = curRate != null ? rate - curRate : null;
+        const gapNeed = samePool ? samePoolGap : minGap;
+        const clearsGap = mode === 'steady' ? true : (rateGap != null && rateGap >= gapNeed);
         const extraDay = curDayUsd != null && dayUsd != null ? dayUsd - curDayUsd : null;
         const paybackDays = extraDay != null && extraDay > 0 ? (costUsd > 0 ? costUsd / extraDay : 0) : null;
         const netSpread = simLossRate != null ? rate - simLossRate : null;
         const trend = poolTrendTag(col);
-        cands.push({ p: r.p, mode: m, col, rate, dayUsd, tracked, isHere, partialHere, samePool, costUsd, extraDay, paybackDays, netSpread, trend });
+        cands.push({ p: r.p, mode: m, col, rate, confirmed, dayUsd, tracked, isHere, partialHere, samePool, rateGap, gapNeed, clearsGap, costUsd, extraDay, paybackDays, netSpread, trend });
       }
     }
     if (!cands.length) return null;
-    cands.sort((a, b) => (b.rate - a.rate) || ((b.col?.steady ?? -1) - (a.col?.steady ?? -1)));
+    cands.sort((a, b) => (mode === 'daily' ? Number(b.confirmed) - Number(a.confirmed) : 0) || (b.rate - a.rate) || ((b.col?.steady ?? -1) - (a.col?.steady ?? -1)));
     const top = cands[0], topTracked = cands.find((c) => c.tracked) ?? null;
+    const okGate = mode === 'steady' ? true : (top.confirmed && top.clearsGap);
     const action = !legs.length ? 'enter'
       : top.isHere ? 'stay_best'
-      : top.extraDay != null && top.extraDay >= 1 && top.paybackDays != null && top.paybackDays <= 1 ? 'switch'
-      : top.extraDay != null && top.extraDay >= 1 && top.paybackDays != null && top.paybackDays <= 3 ? 'consider'
+      : okGate && top.extraDay != null && top.extraDay >= 1 && top.paybackDays != null && top.paybackDays <= 1 ? 'switch'
+      : okGate && top.extraDay != null && top.extraDay >= 1 && top.paybackDays != null && top.paybackDays <= 3 ? 'consider'
       : 'hold';
     return { mode, top, topTracked, action, curRate, curDayUsd, hasPos: legs.length > 0 };
   }
@@ -1692,26 +1707,31 @@
     }
     const simOpts = { ratio0, ratio: simRatio, myUsd0, simUsd };
     const simCol = (col, eff, colMode) => {
-      if (!col) return { now: null, recent: null, median: null, steady: null, main: null, dayUsd: null, dil: null, trend: null };
+      if (!col) return { now: null, recent: null, median: null, steady: null, daily: null, confirmed: false, main: null, dayUsd: null, dil: null, trend: null };
       const cvt = (r) => (r == null ? null : simPoolRate(r, eff, colMode, simOpts));
       const now = cvt(col.now), recent = cvt(col.recent), median = cvt(col.median);
       const steady = median == null ? null : Math.min(median, recent ?? median);
-      const main = mode === 'steady' ? steady : (now != null ? now : steady);
+      const daily = dailyRate({ now, recent, steady });
+      const confirmed = recent != null;
+      const main = mode === 'steady' ? steady : daily;
       const dayUsd = main != null && simUsd > 0 ? (main * simUsd) / 365 : null;
       const dil = selfDilutionShare(eff, colMode, simOpts);
-      return { now, recent, median, steady, main, dayUsd, dil, trend: poolTrendTag({ now, recent, median }) };
+      return { now, recent, median, steady, daily, confirmed, main, dayUsd, dil, trend: poolTrendTag({ now, recent, median }) };
     };
     const rowsData = pc.pools.map((p) => {
       const fx = p.fixed ?? p;
       const st = simCol(fx.staked, fx.eff, 'staked');
       const fe = simCol(fx.fee, fx.eff, 'fee');
-      const bestSteady = Math.max(st.steady ?? -1, fe.steady ?? -1);
-      const bestMain = Math.max(st.main ?? -1, fe.main ?? -1);
-      return { p, fx, st, fe, bestSteady, bestMain };
+      const stOk = !p.stopped;
+      const bestSteady = Math.max(stOk ? (st.steady ?? -1) : -1, fe.steady ?? -1);
+      const bestMain = Math.max(stOk ? (st.main ?? -1) : -1, fe.main ?? -1);
+      const hasConfirmed = Boolean((stOk && st.confirmed) || fe.confirmed);
+      const bestDaily = Math.max(stOk && st.confirmed ? (st.main ?? -1) : -1, fe.confirmed ? (fe.main ?? -1) : -1);
+      return { p, fx, st, fe, bestSteady, bestMain, hasConfirmed, bestDaily };
     });
     const sorted = mode === 'steady'
       ? [...rowsData].sort((a, b) => (b.bestSteady - a.bestSteady) || (b.bestMain - a.bestMain))
-      : [...rowsData].sort((a, b) => (b.bestMain - a.bestMain) || (b.bestSteady - a.bestSteady));
+      : [...rowsData].sort((a, b) => (Number(b.hasConfirmed) - Number(a.hasConfirmed)) || (b.hasConfirmed ? (b.bestDaily - a.bestDaily) : (b.bestMain - a.bestMain)) || (b.bestSteady - a.bestSteady));
 
     const sw = pc.switch, move = $('pools-move'), modeName = (m) => (m === 'staked' ? '质押' : '不质押');
     const name = (j) => `${poolFullName(j.to, activePair)} ${modeName(j.to.mode)}`;
@@ -1721,19 +1741,28 @@
     const pk = sw?.pick ?? sw;
     const qualifier = (j) => (j.extra_day_usd == null ? '（多挣多少算不出）' : j.extra_day_usd <= 0 ? '（不多挣）' : !j.stable ? '（未稳定）' : !j.to.tracked ? '（未追踪链）' : '');
     const hintPrefix = hasUsdc && hasBtc ? (activePair === 'btc' ? 'ETH/BTC · ' : 'ETH/USDC · ') : '';
-    const dp = dailyPick(rowsData, { mode, simUsd, simLossRate, from: sw?.from, gas1m: pc.gas_1m });
+    const dailyMinGap = activePair === 'btc' ? 0.15 : 0.25;
+    const dp = dailyPick(rowsData, { mode, simUsd, simLossRate, from: sw?.from, gas1m: pc.gas_1m, minGap: dailyMinGap, samePoolGap: 0.15 });
 
     if (mode === 'daily') {
-      setText($('pools-hint'), !dp?.top ? hintPrefix.replace(/ · $/, '') : `${hintPrefix}${dp.action === 'stay_best' ? '当前就在最高息' : `今日最高：${poolFullName(dp.top.p, activePair)} ${modeName(dp.top.mode)} ${fmtRate(dp.top.rate)}`}`);
+      setText($('pools-hint'), !dp?.top ? hintPrefix.replace(/ · $/, '') : `${hintPrefix}${
+        dp.action === 'stay_best' ? '当前就在最优'
+        : dp.action === 'hold' ? `保持现状（24h确认最高 ${poolFullName(dp.top.p, activePair)} ${modeName(dp.top.mode)} ${fmtRate(dp.top.rate)}）`
+        : `${dp.action === 'switch' ? '建议换到' : '24h确认最高'}：${poolFullName(dp.top.p, activePair)} ${modeName(dp.top.mode)} ${fmtRate(dp.top.rate)}`
+      }`);
       move.replaceChildren();
       if (!dp?.top) {
         move.hidden = true;
         move.classList.remove('lp-pick-go');
       } else {
         move.hidden = false;
-        move.classList.toggle('lp-pick-go', dp.action === 'switch' || dp.action === 'enter');
         const t = dp.top, headRow = el('div', 'lp-pools-pick-head'), headTxt = el('span');
-        const prefix = dp.action === 'stay_best' ? '当前就在最高息：' : dp.action === 'switch' ? (t.partialHere ? '建议集中到：' : '建议换到：') : '今日最高：';
+        move.classList.toggle('lp-pick-go', dp.action === 'switch' || (dp.action === 'enter' && t.confirmed));
+        const prefix = dp.action === 'stay_best' ? '当前就在最高息：'
+          : dp.action === 'switch' ? (t.partialHere ? '建议集中到：' : '建议换到：')
+          : dp.action === 'enter' ? '今日优选：'
+          : dp.action === 'consider' ? '可关注：'
+          : '建议保持现状 · 最高：';
         headTxt.append(prefix, el('b', null, `${poolFullName(t.p, activePair)} ${modeName(t.mode)}`), ` · ${fmtRate(t.rate)}${t.dayUsd != null ? `（≈ ${fmtUsd(t.dayUsd)}/天）` : ''}`);
         const goBtn = el('button', 'lp-pools-pick-go', '用助手算区间');
         goBtn.type = 'button';
@@ -1742,24 +1771,31 @@
         move.append(headRow);
         const subParts = [];
         if (dp.action === 'stay_best') {
-          subParts.push('你已在当前同宽最高息位置');
+          subParts.push('你已在当前同宽 24h 确认最高息位置');
         } else if (dp.hasPos && dp.curRate != null) {
-          if (t.extraDay != null && t.extraDay > 0) subParts.push(`比现仓（同宽 ${fmtRate(dp.curRate)}）多约 +${fmtUsd(t.extraDay)}/天`);
-          else if (t.extraDay != null) subParts.push(`与现仓（同宽 ${fmtRate(dp.curRate)}）持平`);
-          if (t.samePool) subParts.push(`同池切${modeName(t.mode)}仅 gas 约 ${fmtUsd(t.costUsd)}${t.paybackDays != null ? `，${paybackText(t.paybackDays)}回本` : ''}`);
-          else if (t.extraDay > 0 && t.paybackDays != null) subParts.push(`换仓约 ${fmtUsd(t.costUsd)}，${paybackText(t.paybackDays)}回本（${t.paybackDays <= 1 ? '1天内回本' : '超1天回本'}）`);
+          if (!t.confirmed) {
+            subParts.push('新池待 24h 确认（先观望）');
+          } else if (!t.clearsGap) {
+            const diffPp = Math.round((t.rateGap ?? 0) * 100);
+            subParts.push(`比现仓（同宽 ${fmtRate(dp.curRate)}）仅多 ${diffPp >= 0 ? `+${diffPp}%` : `${diffPp}%`}（未达 ${Math.round(t.gapNeed * 100)}% 换仓门槛，暂不必折腾）`);
+          } else {
+            if (t.extraDay != null && t.extraDay > 0) subParts.push(`比现仓（同宽 ${fmtRate(dp.curRate)}）多约 +${fmtUsd(t.extraDay)}/天`);
+            else if (t.extraDay != null) subParts.push(`与现仓（同宽 ${fmtRate(dp.curRate)}）持平`);
+            if (t.samePool) subParts.push(`同池切${modeName(t.mode)}仅 gas 约 ${fmtUsd(t.costUsd)}${t.paybackDays != null ? `，${paybackText(t.paybackDays)}回本` : ''}`);
+            else if (t.extraDay > 0 && t.paybackDays != null) subParts.push(`换仓约 ${fmtUsd(t.costUsd)}，${paybackText(t.paybackDays)}回本（${t.paybackDays <= 1 ? '1天内回本' : '超1天回本'}）`);
+          }
         } else {
-          subParts.push(`估算入场成本约 ${fmtUsd(t.costUsd)}`);
+          subParts.push(t.confirmed ? `估算入场成本约 ${fmtUsd(t.costUsd)}` : `新池待 24h 确认 · 估算入场约 ${fmtUsd(t.costUsd)}`);
         }
         if (!t.tracked) {
           subParts.push(`未追踪链${dp.topTracked && dp.topTracked !== t ? `；已追踪最高：${poolFullName(dp.topTracked.p, activePair)} ${modeName(dp.topTracked.mode)} ${fmtRate(dp.topTracked.rate)}` : ''}`);
         }
         if (t.col.now != null && t.col.recent != null && t.col.recent > 0 && t.col.now >= t.col.recent * 1.8) {
-          subParts.push(`刚冲高（24h 均 ${fmtRate(t.col.recent)}）`);
-        } else if (t.col.now != null && t.col.median != null && t.col.median > 0 && t.col.now >= t.col.median * 2.5) {
-          subParts.push(`7日仅 ${fmtRate(t.col.median)}（近期放量注意跟踪）`);
+          subParts.push(`当前已冲至 ${fmtRate(t.col.now)}（按 24h ${fmtRate(t.col.recent)} 确认）`);
         } else if (t.col.now != null && t.col.recent != null && t.col.recent > 0 && t.col.now < t.col.recent * 0.65) {
-          subParts.push(`已从 24h ${fmtRate(t.col.recent)} 回落`);
+          subParts.push(`当前已从 24h ${fmtRate(t.col.recent)} 回落`);
+        } else if (t.rate != null && t.col.median != null && t.col.median > 0 && t.rate >= t.col.median * 2.5) {
+          subParts.push(`7日仅 ${fmtRate(t.col.median)}（近期放量注意跟踪）`);
         }
         if (lossOk && t.netSpread != null) {
           subParts.push(t.netSpread >= 0 ? `高过 ±${simW}% 损耗线 +${Math.round(t.netSpread * 100)}%` : `低于 ±${simW}% 损耗线（可点更宽区间看净息差）`);
@@ -1824,7 +1860,7 @@
         if (steadyParts.length) move.append(el('div', 'lp-pools-pick-sub', steadyParts.join(' · ')));
       }
     }
-    setText($('pools-note'), `按 ±${simW}% · ${fmtUsd(simUsd)} 测算 · ${mode === 'steady' ? '大字为 7日稳健（质押/手续费取近7日与24h较低值）' : '大字为当前实时（质押 3h / 手续费 6h）'} · 点行可算区间`);
+    setText($('pools-note'), `按 ±${simW}% · ${fmtUsd(simUsd)} 测算 · ${mode === 'steady' ? '大字为 7日稳健（质押/手续费取近7日与24h较低值）' : `大字为 24h 确认（取当前实时与近24h较低值；跨池领先 ≥ ${Math.round(dailyMinGap * 100)}% 且 1 天内回本才建议换）`} · 点行可算区间`);
 
     const isPick = (p, colMode) => Boolean(dp?.top && dp.top.p === p && dp.top.mode === colMode);
     const named = (p, j) => Boolean(j && p.chain === j.to.chain && p.label === j.to.label);
@@ -1867,18 +1903,22 @@
         const bar = held === colMode && lossOk && p.fixed ? simLossRate : null, paired = bar != null && Number.isFinite(sim.median);
         const [usualText] = paired ? ratePair(sim.median, bar) : [fmtRate(sim.median), fmtRate(bar)];
         const mainText = mode === 'steady' && paired && sim.steady != null && Math.abs(sim.steady - sim.median) <= 1e-4 ? usualText : fmtRate(sim.main);
-        const mainNeg = mode === 'steady' && paired && sim.main != null && sim.main < bar;
+        const mainNeg = bar != null && sim.main != null && sim.main < bar;
         td.append(el('span', mainNeg ? 'lp-pools-rate lp-neg' : 'lp-pools-rate', mainText));
         if (simUsd > 0 && sim.dayUsd != null && sim.dayUsd >= 0.01) {
           td.append(el('span', 'lp-cell-day', `${isPick(p, colMode) ? '最高 · ' : ''}≈ ${fmtUsd(sim.dayUsd)}/天`));
         } else if (isPick(p, colMode)) {
-          td.append(el('span', 'lp-cell-day', mode === 'steady' ? '稳健最高' : '今日最高'));
+          td.append(el('span', 'lp-cell-day', mode === 'steady' ? '稳健最高' : '24h最高'));
         }
+        const showNow = sim.now != null && (mode === 'steady' || sim.main == null || Math.abs(sim.now - sim.main) > 1e-4);
+        const showRecent = sim.recent != null && (mode === 'steady' || sim.main == null || Math.abs(sim.recent - sim.main) > 1e-4);
         const showMedian = sim.median != null && (mode !== 'steady' || sim.steady == null || Math.abs(sim.steady - sim.median) > 1e-4);
-        if ((mode === 'steady' && sim.now != null) || sim.recent != null || showMedian) {
+        const showPending = mode === 'daily' && !sim.confirmed && sim.main != null;
+        if (showNow || showRecent || showMedian || showPending) {
           const meta = el('span', 'lp-cell-meta');
-          if (mode === 'steady' && sim.now != null) meta.append(el('span', null, `当前 ${fmtRate(sim.now)}`));
-          if (sim.recent != null) meta.append(el('span', null, `24h ${fmtRate(sim.recent)}`));
+          if (showPending) meta.append(el('span', null, '待24h确认'));
+          if (showNow) meta.append(el('span', null, `当前 ${fmtRate(sim.now)}`));
+          if (showRecent) meta.append(el('span', null, `24h ${fmtRate(sim.recent)}`));
           if (showMedian) meta.append(el('span', paired && sim.median < bar ? 'lp-neg' : null, `7日 ${usualText}`));
           td.append(meta);
         }

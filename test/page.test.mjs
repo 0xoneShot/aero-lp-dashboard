@@ -838,7 +838,7 @@ test('estimateMoveCost, poolTrendTag, and dailyPick evaluate daily rebalance opt
     9.31,
   )
 
-  // dailyPick in daily vs steady mode, payback tiers, untracked fallback, stale & stopped guards
+  // dailyPick in daily (24h-confirmed min(now, recent) + hysteresis) vs steady mode, payback tiers, untracked fallback, stale & stopped guards
   const mkRow = (chain, label, { here = null, stopped = false, stale = false, st, fe }) => ({
     p: { chain, chain_label: chain === 'eth' ? '以太坊' : chain === 'op' ? 'OP' : chain === 'arc' ? 'Arc' : chain === 'arb' ? 'Arbitrum' : 'Base', label, here, stopped, stale },
     st: { now: null, recent: null, median: null, steady: null, ...st },
@@ -859,10 +859,11 @@ test('estimateMoveCost, poolTrendTag, and dailyPick evaluate daily rebalance opt
       fe: { now: 1.05, recent: 1.83, median: 0.58, steady: 0.58 },
     }),
   ]
-  const dPick = dailyPick(rows, { mode: 'daily', simUsd: 10000, simLossRate: 3.0, gas1m })
+  const dPick = dailyPick(rows, { mode: 'daily', simUsd: 10000, simLossRate: 3.0, gas1m, minGap: 0.15 })
   assert.equal(dPick.top.p.label, 'cbETH/cbBTC CL10')
   assert.equal(dPick.top.mode, 'staked')
-  assert.equal(dPick.action, 'switch') // +$37.8/day vs $9.31 cost => < 1 day payback
+  assert.equal(dPick.top.rate, 3.32) // min(3.32, 4.49)
+  assert.equal(dPick.action, 'switch') // +138pp >= 15pp, +$37.8/day vs $9.31 cost => < 1 day payback
   assert.ok(dPick.top.paybackDays < 1)
   assert.equal(dPick.top.trend.kind, 'hot')
   assert.ok(Math.abs(dPick.top.netSpread - 0.32) < 1e-9)
@@ -873,30 +874,69 @@ test('estimateMoveCost, poolTrendTag, and dailyPick evaluate daily rebalance opt
   assert.equal(sPick.top.samePool, true)
   assert.equal(sPick.action, 'switch') // +$2.74/day vs $4.00*0.50=$2.00 cost => 0.73d <= 1d
 
-  // Explicit consider (1 < payback <= 3), hold (payback > 3), stay_best, enter
-  const rTier = [
-    mkRow('eth', 'P1', { here: 'unstaked', st: { now: 1.0, steady: 1.0 }, fe: { now: 1.0, steady: 1.0 } }),
-    mkRow('base', 'P2', { st: { now: 1.18, steady: 1.18 }, fe: { now: 0.5, steady: 0.5 } }),
+  // Spike rejection & hysteresis band: a 3h spike (now=3.5, recent=1.18) is capped at 1.18; +18pp is held under 25pp USDC band but considered under 15pp BTC band
+  const rSpikeAndBand = [
+    mkRow('eth', 'P1', { here: 'unstaked', st: { now: 1.0, recent: 1.0, steady: 1.0 }, fe: { now: 1.0, recent: 1.0, steady: 1.0 } }),
+    mkRow('base', 'P2', { st: { now: 3.5, recent: 1.18, steady: 1.18 }, fe: { now: 0.5, recent: 0.5, steady: 0.5 } }),
   ]
-  const considerPick = dailyPick(rTier, { mode: 'daily', simUsd: 10000, gas1m })
-  assert.equal(considerPick.action, 'consider') // +$4.93/day vs $9.31 cost => 1.89 days payback
-  const rHold = [
-    mkRow('eth', 'P1', { here: 'unstaked', st: { now: 1.0, steady: 1.0 }, fe: { now: 1.0, steady: 1.0 } }),
-    mkRow('base', 'P2', { st: { now: 1.08, steady: 1.08 }, fe: { now: 0.5, steady: 0.5 } }),
-  ]
-  assert.equal(dailyPick(rHold, { mode: 'daily', simUsd: 10000, gas1m }).action, 'hold') // +$2.19/day vs $9.31 => 4.25 days payback > 3d
+  const usdcBandHold = dailyPick(rSpikeAndBand, { mode: 'daily', simUsd: 10000, gas1m })
+  assert.equal(usdcBandHold.top.rate, 1.18)
+  assert.equal(usdcBandHold.top.clearsGap, false)
+  assert.equal(usdcBandHold.action, 'hold') // +18pp < 25pp default USDC hysteresis
+  const btcBandConsider = dailyPick(rSpikeAndBand, { mode: 'daily', simUsd: 10000, gas1m, minGap: 0.15 })
+  assert.equal(btcBandConsider.top.clearsGap, true)
+  assert.equal(btcBandConsider.action, 'consider') // +$4.93/day vs $9.31 cost => 1.89 days payback
 
-  const rBest = [mkRow('base', 'P2', { here: 'staked', st: { now: 2.0, steady: 2.0 }, fe: { now: 1.0, steady: 1.0 } })]
+  // Dilution protection: pool whose now dropped to 0.90 despite 24h=2.50 scores 0.90 (never recommended)
+  const rDiluted = [
+    mkRow('base', 'P1', { here: 'staked', st: { now: 1.5, recent: 1.5, steady: 1.5 }, fe: { now: 0.5, recent: 0.5, steady: 0.5 } }),
+    mkRow('op', 'P2', { st: { now: 0.9, recent: 2.5, steady: 2.0 }, fe: { now: 0.5, recent: 0.5, steady: 0.5 } }),
+  ]
+  const dilutedPick = dailyPick(rDiluted, { mode: 'daily', simUsd: 10000, gas1m })
+  assert.equal(dilutedPick.top.p.label, 'P1')
+  assert.equal(dilutedPick.action, 'stay_best')
+
+  // Same-pool staked<->fee uses lower 15pp gap (0.18 clears 0.15 and pays back fast on gas-only cost)
+  const rSamePool = [
+    mkRow('base', 'P1', { here: 'unstaked', st: { now: 1.18, recent: 1.18, steady: 1.18 }, fe: { now: 1.0, recent: 1.0, steady: 1.0 } }),
+  ]
+  const samePoolPick = dailyPick(rSamePool, { mode: 'daily', simUsd: 10000, gas1m })
+  assert.equal(samePoolPick.top.samePool, true)
+  assert.equal(samePoolPick.top.clearsGap, true)
+  assert.equal(samePoolPick.action, 'switch')
+
+  // Brand-new pool without 24h data (recent: null) never beats a 24h-confirmed pool and never triggers switch alone
+  const rUnconfirmed = [
+    mkRow('base', 'Old CL100', { here: 'staked', st: { now: 1.2, recent: 1.2, steady: 1.2 }, fe: { now: 0.5, recent: 0.5, steady: 0.5 } }),
+    mkRow('op', 'New CL100', { st: { now: 5.0, recent: null, steady: null }, fe: { now: null, recent: null, steady: null } }),
+  ]
+  const uncPick = dailyPick(rUnconfirmed, { mode: 'daily', simUsd: 10000, gas1m })
+  assert.equal(uncPick.top.p.label, 'Old CL100')
+  assert.equal(uncPick.action, 'stay_best')
+  const onlyUnc = dailyPick([
+    mkRow('base', 'Old CL100', { here: 'staked', stopped: true, st: { now: 0, recent: 0, steady: 0 }, fe: { now: null, recent: null, steady: null } }),
+    mkRow('op', 'New CL100', { st: { now: 5.0, recent: null, steady: null }, fe: { now: null, recent: null, steady: null } }),
+  ], { mode: 'daily', simUsd: 10000, gas1m })
+  assert.equal(onlyUnc.top.confirmed, false)
+  assert.equal(onlyUnc.action, 'hold')
+
+  const rHold = [
+    mkRow('eth', 'P1', { here: 'unstaked', st: { now: 1.0, recent: 1.0, steady: 1.0 }, fe: { now: 1.0, recent: 1.0, steady: 1.0 } }),
+    mkRow('base', 'P2', { st: { now: 1.08, recent: 1.08, steady: 1.08 }, fe: { now: 0.5, recent: 0.5, steady: 0.5 } }),
+  ]
+  assert.equal(dailyPick(rHold, { mode: 'daily', simUsd: 10000, gas1m }).action, 'hold')
+
+  const rBest = [mkRow('base', 'P2', { here: 'staked', st: { now: 2.0, recent: 2.0, steady: 2.0 }, fe: { now: 1.0, recent: 1.0, steady: 1.0 } })]
   assert.equal(dailyPick(rBest, { mode: 'daily', simUsd: 10000, gas1m }).action, 'stay_best')
 
-  const rEnter = [mkRow('base', 'P2', { st: { now: 2.0, steady: 2.0 }, fe: { now: 1.0, steady: 1.0 } })]
+  const rEnter = [mkRow('base', 'P2', { st: { now: 2.0, recent: 2.0, steady: 2.0 }, fe: { now: 1.0, recent: 1.0, steady: 1.0 } })]
   assert.equal(dailyPick(rEnter, { mode: 'daily', simUsd: 10000, gas1m }).action, 'enter')
 
   // Untracked top yields topTracked fallback; stale excluded; stopped staked treats curRate=0 & excludes stopped staked cand
   const rEdge = [
-    mkRow('arb', 'WBTC CL10', { st: { now: 4.0, steady: 1.0 }, fe: { now: 0.5, steady: 0.5 } }),
-    mkRow('base', 'Stale CL10', { stale: true, st: { now: 9.0, steady: 9.0 }, fe: { now: 9.0, steady: 9.0 } }),
-    mkRow('base', 'Stopped CL10', { here: 'staked', stopped: true, st: { now: 5.0, steady: 5.0 }, fe: { now: 1.2, steady: 1.2 } }),
+    mkRow('arb', 'WBTC CL10', { st: { now: 4.0, recent: 4.0, steady: 1.0 }, fe: { now: 0.5, recent: 0.5, steady: 0.5 } }),
+    mkRow('base', 'Stale CL10', { stale: true, st: { now: 9.0, recent: 9.0, steady: 9.0 }, fe: { now: 9.0, recent: 9.0, steady: 9.0 } }),
+    mkRow('base', 'Stopped CL10', { here: 'staked', stopped: true, st: { now: 5.0, recent: 5.0, steady: 5.0 }, fe: { now: 1.2, recent: 1.2, steady: 1.2 } }),
   ]
   const edgePick = dailyPick(rEdge, { mode: 'daily', simUsd: 10000, gas1m })
   assert.equal(edgePick.top.p.chain, 'arb')
@@ -906,7 +946,7 @@ test('estimateMoveCost, poolTrendTag, and dailyPick evaluate daily rebalance opt
   assert.equal(edgePick.action, 'switch')
   // OP and Arc are tracked chains now: a top pool there is its own tracked top.
   for (const c of ['op', 'arc']) {
-    const pick = dailyPick([mkRow(c, 'WETH/USDC CL100', { st: { now: 4.0, steady: 1.0 }, fe: { now: 0.5, steady: 0.5 } }), ...rEdge.slice(1)], { mode: 'daily', simUsd: 10000, gas1m })
+    const pick = dailyPick([mkRow(c, 'WETH/USDC CL100', { st: { now: 4.0, recent: 4.0, steady: 1.0 }, fe: { now: 0.5, recent: 0.5, steady: 0.5 } }), ...rEdge.slice(1)], { mode: 'daily', simUsd: 10000, gas1m })
     assert.equal(pick.top.p.chain, c)
     assert.equal(pick.topTracked, pick.top, c)
   }
