@@ -1,7 +1,7 @@
 // Hand-made transactions for situations the real history has not hit yet.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildLedger, owedPrincipal, positionsAt, gaugesAt, isExternal } from '../lib/ledger.mjs'
+import { buildLedger, owedPrincipal, positionsAt, gaugesAt, isExternal, accountKind } from '../lib/ledger.mjs'
 import { costLinks } from '../lib/alerts.mjs'
 import { escrowAt, cowOrder } from '../lib/orders.mjs'
 import { TOPIC } from '../lib/abi.mjs'
@@ -964,3 +964,88 @@ test('CHAINS, COMPARE_CHAINS, ALL_TOKENS, and price FEEDS stay consistent and pr
   assert.deepEqual(allFeeds, baseFeeds)
 })
 
+test('a cross-chain swap through Symbiosis (OP USDC to Arc cirBTC paid by KyberSwap) classifies as bridge and pairs cleanly', () => {
+  const SYMBIOSIS_BRIDGE = '0x5523985926aa12ba58dc5ad00ddca99678d7227e'
+  const SYMBIOSIS_PORTAL_OP = '0x292fc50e4eb66c3f6514b9e402dbc25961824d62'
+  const SYMBIOSIS_PORTAL_ARC = '0xe75c7e85fe6add07077467064ad15847e6ba9877'
+  const BUNGEE_OPEN = '0x50cfe7c1938db66a1a6d2e86d36f39fbef3d5c4a'
+  const KYBER_EXEC = '0x8f10b468b06c6fd214b65f87778827f7d113f996' // in CHAINS.arc.strategy
+  const OPC = CHAINS.op, ARCC = CHAINS.arc, ARC_CIRBTC = ARCC.btc[0].address
+
+  // Symbiosis bridge contract is configured on every tracked chain.
+  for (const c of Object.values(CHAINS)) assert.equal(c.bridges[SYMBIOSIS_BRIDGE], 'Symbiosis', c.key)
+
+  const op = ledgerOn(OPC, [{
+    hash: '0xc1', block: 200, ts: 2000, from: WA, to: BUNGEE_OPEN,
+    logs: [
+      transfer(OPC.usdc, WA, BUNGEE_OPEN, 500_000000n),
+      { address: SYMBIOSIS_PORTAL_OP, topics: [TOPIC.Transfer, pad(WA)], data: '0x' },
+      { address: SYMBIOSIS_BRIDGE, topics: [TOPIC.Transfer, pad(WA)], data: '0x' },
+    ],
+  }])
+  const arc = ledgerOn(ARCC, [{
+    hash: '0xc2', block: 300, ts: 2045, from: EOA, to: SYMBIOSIS_BRIDGE,
+    logs: [
+      // Delivered by KyberSwap executor (in strategy), alongside Symbiosis Portal log: must classify as bridge, not internal.
+      transfer(ARC_CIRBTC, KYBER_EXEC, WA, 998000n),
+      { address: SYMBIOSIS_PORTAL_ARC, topics: [TOPIC.Transfer, pad(WA)], data: '0x' },
+    ],
+  }])
+
+  assert.deepEqual(legsOf(op, 'a', '0xc1'), [`${OPC.usdc.slice(0, 6)}:-500000000:bridge`])
+  assert.equal(op.a.events[0].bridge, 'Symbiosis')
+  assert.equal(op.a.events[0].review, false)
+  assert.deepEqual(legsOf(arc, 'a', '0xc2'), [`${ARC_CIRBTC.slice(0, 6)}:998000:bridge`])
+  assert.equal(arc.a.events[0].bridge, 'Symbiosis')
+  assert.equal(arc.a.events[0].review, false)
+
+  const all = [
+    ...op.a.events.map((e) => ({ ...e, chain: 'op' })),
+    ...arc.a.events.map((e) => ({ ...e, chain: 'arc' })),
+  ]
+  const canon = (a) => ALL_TOKENS[a]?.canon ?? a
+  const dec = (a) => ALL_TOKENS[a]?.decimals ?? 18
+  const usd = (g) => (Math.abs(Number(g.amount)) / 10 ** dec(g.asset)) * (g.asset === ARC_CIRBTC ? 50000 : 1)
+  const transit = matchCrossChain(all, canon, dec, { usd })
+  assert.equal(transit.length, 2)
+  assert.deepEqual(
+    all.map((e) => [e.chain, e.legs[0].cls, e.legs[0].crossSwap, e.legs[0].peerChain, e.review]),
+    [['op', 'internal', true, 'arc', false], ['arc', 'internal', true, 'op', false]],
+  )
+})
+
+test('accountKind recognizes EOAs, EIP-7702 delegates, and ERC-1967 SingleOwnerMSCA smart wallets', async () => {
+  const IMPL_SLOT = '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc'
+  const MSCA_IMPL = '0x000000000000000000000000d206ac7fef53d83ed4563e770b28dba90d0d9ec8'
+  const OTHER_IMPL = '0x00000000000000000000000000000000000000000000000000000000deadbeef'
+  const PROXY_CODE = '0x60806040527f' + IMPL_SLOT.slice(2) + '54'
+  const storageCalls = []
+  const mkClient = (code, slot) => ({
+    async getCode() { return code },
+    async getStorageAt(args) {
+      storageCalls.push(args)
+      if (slot instanceof Error) throw slot
+      return slot
+    },
+  })
+
+  // Plain EOA and EIP-7702 delegated EOA: 'eoa' without touching getStorageAt.
+  assert.equal(await accountKind(mkClient('0x'), EOA, 100), 'eoa')
+  assert.equal(await accountKind(mkClient(undefined), EOA, 100), 'eoa')
+  assert.equal(await accountKind(mkClient('0xef0100' + '11'.repeat(20)), EOA, 100), 'eoa')
+  assert.equal(storageCalls.length, 0)
+
+  // Non-proxy contract: 'contract' without calling getStorageAt.
+  assert.equal(await accountKind(mkClient('0x6080604052'), FAKE, 100), 'contract')
+  assert.equal(storageCalls.length, 0)
+
+  // ERC-1967 proxy pointing to Circle SingleOwnerMSCA: 'eoa'.
+  assert.equal(await accountKind(mkClient(PROXY_CODE, MSCA_IMPL), FAKE, 123), 'eoa')
+  assert.deepEqual(storageCalls.at(-1), { address: FAKE, slot: IMPL_SLOT, blockNumber: 123n })
+
+  // ERC-1967 proxy pointing to an unknown implementation: 'contract'.
+  assert.equal(await accountKind(mkClient(PROXY_CODE, OTHER_IMPL), FAKE, 123), 'contract')
+
+  // ERC-1967 proxy when getStorageAt fails: safely falls back to 'contract'.
+  assert.equal(await accountKind(mkClient(PROXY_CODE, new Error('rpc timeout')), FAKE, 123), 'contract')
+})

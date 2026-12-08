@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { client, clientOf, pmap } from '../lib/rpc.mjs'
 import { scan } from '../lib/scan.mjs'
-import { buildLedger, isExternal, owedPrincipal, positionsAt, gaugesAt } from '../lib/ledger.mjs'
+import { buildLedger, isExternal, owedPrincipal, positionsAt, gaugesAt, accountKind } from '../lib/ledger.mjs'
 import { escrowByAsset } from '../lib/orders.mjs'
 import { matchCrossChain } from '../lib/crosschain.mjs'
 import { usdCurve, amountsAtUsd, orderOf, openingDeposit } from '../lib/curve.mjs'
@@ -166,7 +166,12 @@ function books(build) {
 const overrides = overrideLookup(fs.existsSync(path.resolve(OVERRIDES_FILE)) ? JSON.parse(fs.readFileSync(path.resolve(OVERRIDES_FILE), 'utf8')) : {}, BASE_WALLETS.map((w) => w.address))
 
 // A gauge counts only if it is a minimal-proxy clone of a known gauge implementation.
+const CODE_CACHE_VERSION = 2
 const codeCache = readJson(CODE_CACHE, {})
+if (codeCache._v !== CODE_CACHE_VERSION) {
+  for (const [k, v] of Object.entries(codeCache)) if (v === 'contract') delete codeCache[k]
+  codeCache._v = CODE_CACHE_VERSION
+}
 const gaugeTopics = new Set([TOPIC.GaugeDeposit, TOPIC.GaugeWithdraw, TOPIC.EmissionsClaimed, TOPIC.DeferredEmissionsClaimed])
 const gaugeCands = new Set(Object.values(state.txs).flatMap((r) => r.logs.filter((l) => gaugeTopics.has(l.topics[0])).map((l) => l.address)))
 await pmap([...gaugeCands].filter((a) => !(`gauge:${a}` in codeCache)), 4, async (a) => {
@@ -212,8 +217,7 @@ const baseSeed = await baseStartPositions()
 const asked = new Map()
 books((wallets) => buildLedger(stateFor(state, wallets), (a, b) => { asked.set(`${a}@${b}`, [a, b]); return 'contract' }, { gaugeOk, overrides, wallets, seed: wallets === BASE_READY ? [] : baseSeed }))
 await pmap([...asked.values()].filter(([a, b]) => !(`${a}@${b}` in codeCache)), 6, async ([a, b]) => {
-  const code = await client.getCode({ address: a, blockNumber: BigInt(b) })
-  codeCache[`${a}@${b}`] = !code || code === '0x' || code.startsWith('0xef0100') ? 'eoa' : 'contract'
+  codeCache[`${a}@${b}`] = await accountKind(client, a, b)
 })
 const ledger = books((wallets) => buildLedger(stateFor(state, wallets), (a, b) => codeCache[`${a}@${b}`] ?? 'contract', { gaugeOk, overrides, wallets, seed: wallets === BASE_READY ? [] : baseSeed }))
 writeJson(CODE_CACHE, codeCache) // kept now too: a stopped run keeps what it looked up (src/update.mjs)
@@ -284,8 +288,7 @@ for (const x of Object.values(ext)) {
   const ask = new Map()
   books((wallets) => buildLedger(stateFor(x.state, wallets), (a, b) => { ask.set(`${c.key}:${a}@${b}`, [a, b]); return 'contract' }, { gaugeOk: ok, overrides, chain: c, wallets, seed: seedOf(wallets) }))
   await pmap([...ask].filter(([k]) => !(k in codeCache)), 6, async ([k, [a, b]]) => {
-    const code = await x.client.getCode({ address: a, blockNumber: BigInt(b) })
-    codeCache[k] = !code || code === '0x' || code.startsWith('0xef0100') ? 'eoa' : 'contract'
+    codeCache[k] = await accountKind(x.client, a, b)
   })
   extLedger[c.key] = books((wallets) => buildLedger(stateFor(x.state, wallets), (a, b) => codeCache[`${c.key}:${a}@${b}`] ?? 'contract', { gaugeOk: ok, overrides, chain: c, wallets, seed: seedOf(wallets) }))
   log(`${c.key}: checked ${tally(ask.size)} counterparties, ${tally(cands.size)} gauge candidates, ${tally(seed.length)} positions held at the start`)

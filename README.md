@@ -143,7 +143,7 @@ Aero 2026-10-21 上线以太坊后，同一组钱包地址从北京时间 2026-1
 - **同一时刻**：每条链都在每天 24:00 估值，价格都用 Base 上的池子；"现在"取每条链都读到的同一时刻。整点那一遍读到已确认（safe）的区块，以太坊的 safe 区块落后十来分钟，Base 的"现在"也跟着退到那一刻；网页上的数据来自新鲜的一遍，以太坊读到最新区块往前三个块、OP 往前约 20 秒，每条链都只落后一分钟左右。
 - **代币顺序**：以太坊的 WETH/USDC、WETH/WBTC 池里 USDC / WBTC 在前，Base 的相反；仓位一律换成"每 ETH 多少美元"来算（`lib/curve.mjs`），页面和提醒读以太坊池子时用以太坊的公共节点。WETH/cbBTC、WETH/WBTC 这类仓位也这样算，cbBTC / WBTC 按当次更新的价格折成美元；它的区间定在“每个 ETH 值多少 cbBTC / WBTC”上，页面和提醒都这样显示，折成美元的上下沿每次更新都会变，所以提醒的状态按对应币种的上下沿记。
 - **奖励**：以太坊、OP 和 Arc 上质押拿的是 xAERO（由各自的奖励合约转来，`lib/config.mjs` 的 `rewardPayers`），按 AERO 价格计。xAERO 在这些链上销毁、大约 3 分钟后在 Base 上 1:1 收到 AERO（赎回），算链之间的内部移动。
-- **跨链**：同一个钱包在 Base、以太坊、OP 和 Arc 之间转币或跨链兑换，带同一条桥消息号（Hyperlane `DispatchId`/`ProcessId`，`lib/config.mjs` 的 `bridgeMsgs`）的直接配成一笔内部移动（小额转 gas 固定费用占比高，或跨链兑换有折价时也能配准；发非 ETH 代币时附带的小额消息费和路由找零归入桥费用）；其余的按金额和时间配对（Across、CCTP、Stargate、deBridge、Bungee、官方桥等，6 小时内到账、损耗不超过 3%、同一种币；跨链兑换为 30 分钟内到账，按各自当时的美元价在 97%–100.5% 之间），都算策略内部的移动：在路上的币算现值，跨链手续费或兑换差价进盈亏（`lib/crosschain.mjs`）。对不上的仍按资金进出计。Relay 的到账是它的路由合约或做市地址打来的普通转账，按这些地址认作跨链到账（`lib/config.mjs` 的 `RELAY`）；同一条链上 15 分钟内配上的一出一进是 Relay 或 Bungee 分两笔完成的兑换。转给 LI.FI 或 Bungee 路由合约、没有东西回来的一笔也认作跨链转出（LI.FI Intents、Mayan、NEAR Intents、Layerswap、Socket RFQ 这类路线可能由做市方从自己的地址到账，或经不认识的聚合路由送进已知跨链桥）：只要一头认作跨链，另一条链上 6 小时内满足同样条件的一笔单向进出就配成同一笔跨链（`lib/crosschain.mjs`）。还没到账、离最新数据不到 6 小时的跨链转出算“在路上”，照算现值，不算转出；6 小时还没到账才按转出计（比如转到看板不追踪的链）。
+- **跨链**：同一个钱包在 Base、以太坊、OP 和 Arc 之间转币或跨链兑换，带同一条桥消息号（Hyperlane `DispatchId`/`ProcessId`，`lib/config.mjs` 的 `bridgeMsgs`）的直接配成一笔内部移动（小额转 gas 固定费用占比高，或跨链兑换有折价时也能配准；发非 ETH 代币时附带的小额消息费和路由找零归入桥费用）；其余的按金额和时间配对（Across、CCTP、Stargate、deBridge、Bungee、Symbiosis、官方桥等，6 小时内到账、损耗不超过 3%、同一种币；跨链兑换为 30 分钟内到账，按各自当时的美元价在 97%–100.5% 之间），都算策略内部的移动：在路上的币算现值，跨链手续费或兑换差价进盈亏（`lib/crosschain.mjs`）。对不上的仍按资金进出计。Relay 的到账是它的路由合约或做市地址打来的普通转账，按这些地址认作跨链到账（`lib/config.mjs` 的 `RELAY`）；同一条链上 15 分钟内配上的一出一进是 Relay 或 Bungee 分两笔完成的兑换。转给 LI.FI 或 Bungee 路由合约、没有东西回来的一笔也认作跨链转出（LI.FI Intents、Mayan、NEAR Intents、Layerswap、Socket RFQ 这类路线可能由做市方从自己的地址到账，或经不认识的聚合路由送进已知跨链桥）：只要一头认作跨链，另一条链上 6 小时内满足同样条件的一笔单向进出就配成同一笔跨链（`lib/crosschain.mjs`）。还没到账、离最新数据不到 6 小时的跨链转出算“在路上”，照算现值，不算转出；6 小时还没到账才按转出计（比如转到看板不追踪的链）。
 - **OP 和 Arc**：两条链都从北京时间 2026-12-06 00:00 起追踪（`lib/config.mjs` 的 `CHAINS.op` / `CHAINS.arc`，`scanFromBlock` / `startTs`，可用私有配置的 `chains.op` / `chains.arc` 改）。OP 每 2 秒一个块，gas 除了 L2 的 `gasUsed × effectiveGasPrice` 还有付给以太坊的 `l1Fee`（收据里带着，一起算进 gas）；币有 WETH、USDC、USDC.e、USD₮0、xAERO、WBTC、tBTC（BTC 按 Base 上的 BTC 价格计）。Arc 大约半秒一个块，gas 用 USDC 付（`gasToken: 'usd'`，gas 直接按美元计，不乘 ETH 价）：原生余额（18 位小数）就是 USDC 合约 `0x3600…0000`（6 位小数）的余额，每一笔原生转账和这个 USDC 的每一笔转账都由系统地址 `0xffff…fffe` 发一条 `Transfer` 日志（EIP-7708），所以扫描按这些日志就能把一个区块里的 USDC 变化分到每笔交易上，不需要 trace；账本把它们记成 USDC 一次，跳过 USDC 合约和系统地址自己的 `Transfer` 日志，不重复计（`chain.nativeToken`，`lib/scan.mjs` 的 `assignEth`、`lib/ledger.mjs`、`lib/snapshot.mjs`）。Arc 上的 BTC 是 cirBTC。两条链都用 Hyperlane 赎回 xAERO、跨链桥合约见 `bridges`；网页 15 秒刷新的现价也直接读这两条链的公共节点。
 - **节点**：以太坊的存档读取用 MEV Blocker（drpc 备用），不带地址的日志查询用 Tenderly，调用追踪用 drpc。
 
@@ -180,8 +180,8 @@ Aero 2026-10-21 上线以太坊后，同一组钱包地址从北京时间 2026-1
 
 `lib/ledger.mjs` 再逐笔分类：
 
-- 带跨链桥事件（Across、CCTP、deBridge、Relay、Bungee、Stargate、Base 官方桥、Hyperlane）的算跨链进出，两条被追踪的链之间的配对后算内部移动；
-- 单向、对手方是普通账户（交易所、个人）的算转入转出；
+- 带跨链桥事件（Across、CCTP、deBridge、Relay、Bungee、Symbiosis、Stargate、Base 官方桥、Hyperlane）的算跨链进出，两条被追踪的链之间的配对后算内部移动；
+- 单向、对手方是普通账户（交易所、个人，含 EIP-7702 委托账户与 Circle SingleOwnerMSCA 等单签智能合约钱包）的算转入转出；
 - 被追踪钱包之间的算互转；
 - 有进有出（兑换，含钱包自己发起、一头是没有价格代币的买卖）、带 LP 或奖励事件、或经过已知路由与结算合约（`lib/config.mjs` 的 `STRATEGY`）的，是策略内部的移动；
 - 用原生 ETH 挂的限价单（`lib/orders.mjs`）：挂单期间托管的 ETH 仍算钱包的现值（`holdings.json` 里"挂单中"），成交拿到的币和撤单、过期退回的 ETH 都算策略内部移动，不论是谁发的交易。1inch 的单：ETH 包成 WETH 存在为这一单单独创建的合约里，这个合约从工厂事件（挂单人是被追踪的钱包）认出来，扫描时按合约查出所有从它转出 WETH 的交易；它把 WETH 付给了别人而钱包在同一笔里什么也没收到（跨链单，或收款人不是钱包），按资金转出计（跨链单按跨链转出）。跨链单被撤回、WETH 退回订单合约时，按它转出时的方式算回来。CoW 的单（EthFlow）：按下单事件算出订单号，跟着结算合约的成交事件和 EthFlow 的退款事件走；收款人不是钱包的单，扫描时按订单号查出成交，按资金转出计（收款人是另一个被追踪的钱包时算互转）。
