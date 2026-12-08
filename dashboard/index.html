@@ -368,7 +368,7 @@
   <details class="lp-foot-help" id="about">
     <summary>口径说明</summary>
     <ul>
-      <li>年化：「每日优选」下表格大字与排序均为当前实拿年化（质押按近 3 小时有效流动性、不质押手续费按近 6 小时窗口与近 3 小时有效流动性，不足 3 小时有未质押流动性时退回 24 小时，并过滤做市跳变与空刻度插针），自动对比换仓成本与回本时间；切到「7日稳健」时大字与排序同步切换为 min(7日, 24h)，每行淡化收益较低的一列。</li>
+      <li>年化：「每日优选」下表格大字、排序与推荐均按近 24 小时各整点年化中位数（24h）计算，跨池领先达到换仓门槛且 1 天内回本才亮绿框建议换仓；若当前 3–6 小时实时年化较 24h 回落超过 35%，自动降级为可关注并提示注意摊薄或减产。切到「7日稳健」时大字与排序同步切换为 min(7日, 24h)，每行淡化收益较低的一列。</li>
       <li>损耗线：按近 7 天汇率波动估算的区间无常损耗年化，年化高于它才划算。</li>
       <li>成本价：按此刻撤出后拿着手里的币，涨到目标价卖出可保本并保留全部已赚利息。</li>
       <li>更新：价格每 15 秒链上直读，持仓/利息约每 10 分钟更新，池子对比与提醒每整点更新（北京时间）。</li>
@@ -667,10 +667,9 @@
   }
   function dailyRate(col) {
     if (!col) return null;
-    const now = Number.isFinite(col.now) ? col.now : null;
     const rec = Number.isFinite(col.recent) ? col.recent : null;
-    if (now != null && rec != null) return Math.min(now, rec);
     if (rec != null) return rec;
+    const now = Number.isFinite(col.now) ? col.now : null;
     if (now != null) return now;
     return Number.isFinite(col.steady) ? col.steady : null;
   }
@@ -718,16 +717,18 @@
         const paybackDays = extraDay != null && extraDay > 0 ? (costUsd > 0 ? costUsd / extraDay : 0) : null;
         const netSpread = simLossRate != null ? rate - simLossRate : null;
         const trend = poolTrendTag(col);
-        cands.push({ p: r.p, mode: m, col, rate, confirmed, dayUsd, tracked, isHere, partialHere, samePool, rateGap, gapNeed, clearsGap, costUsd, extraDay, paybackDays, netSpread, trend });
+        const fading = trend?.kind === 'fading';
+        cands.push({ p: r.p, mode: m, col, rate, confirmed, dayUsd, tracked, isHere, partialHere, samePool, rateGap, gapNeed, clearsGap, costUsd, extraDay, paybackDays, netSpread, trend, fading });
       }
     }
     if (!cands.length) return null;
     cands.sort((a, b) => (mode === 'daily' ? Number(b.confirmed) - Number(a.confirmed) : 0) || (b.rate - a.rate) || ((b.col?.steady ?? -1) - (a.col?.steady ?? -1)));
     const top = cands[0], topTracked = cands.find((c) => c.tracked) ?? null;
     const okGate = mode === 'steady' ? true : (top.confirmed && top.clearsGap);
+    const canSwitch = okGate && (mode === 'steady' || !top.fading);
     const action = !legs.length ? 'enter'
       : top.isHere ? 'stay_best'
-      : okGate && top.extraDay != null && top.extraDay >= 1 && top.paybackDays != null && top.paybackDays <= 1 ? 'switch'
+      : canSwitch && top.extraDay != null && top.extraDay >= 1 && top.paybackDays != null && top.paybackDays <= 1 ? 'switch'
       : okGate && top.extraDay != null && top.extraDay >= 1 && top.paybackDays != null && top.paybackDays <= 3 ? 'consider'
       : 'hold';
     return { mode, top, topTracked, action, curRate, curDayUsd, hasPos: legs.length > 0 };
@@ -1747,8 +1748,8 @@
     if (mode === 'daily') {
       setText($('pools-hint'), !dp?.top ? hintPrefix.replace(/ · $/, '') : `${hintPrefix}${
         dp.action === 'stay_best' ? '当前就在最优'
-        : dp.action === 'hold' ? `保持现状（24h确认最高 ${poolFullName(dp.top.p, activePair)} ${modeName(dp.top.mode)} ${fmtRate(dp.top.rate)}）`
-        : `${dp.action === 'switch' ? '建议换到' : '24h确认最高'}：${poolFullName(dp.top.p, activePair)} ${modeName(dp.top.mode)} ${fmtRate(dp.top.rate)}`
+        : dp.action === 'hold' ? `保持现状（24h最高 ${poolFullName(dp.top.p, activePair)} ${modeName(dp.top.mode)} ${fmtRate(dp.top.rate)}）`
+        : `${dp.action === 'switch' ? '建议换到' : '24h最高'}：${poolFullName(dp.top.p, activePair)} ${modeName(dp.top.mode)} ${fmtRate(dp.top.rate)}`
       }`);
       move.replaceChildren();
       if (!dp?.top) {
@@ -1757,7 +1758,7 @@
       } else {
         move.hidden = false;
         const t = dp.top, headRow = el('div', 'lp-pools-pick-head'), headTxt = el('span');
-        move.classList.toggle('lp-pick-go', dp.action === 'switch' || (dp.action === 'enter' && t.confirmed));
+        move.classList.toggle('lp-pick-go', dp.action === 'switch' || (dp.action === 'enter' && t.confirmed && !t.fading));
         const prefix = dp.action === 'stay_best' ? '当前就在最高息：'
           : dp.action === 'switch' ? (t.partialHere ? '建议集中到：' : '建议换到：')
           : dp.action === 'enter' ? '今日优选：'
@@ -1771,7 +1772,7 @@
         move.append(headRow);
         const subParts = [];
         if (dp.action === 'stay_best') {
-          subParts.push('你已在当前同宽 24h 确认最高息位置');
+          subParts.push('你已在当前同宽 24h 最高息位置');
         } else if (dp.hasPos && dp.curRate != null) {
           if (!t.confirmed) {
             subParts.push('新池待 24h 确认（先观望）');
@@ -1790,10 +1791,10 @@
         if (!t.tracked) {
           subParts.push(`未追踪链${dp.topTracked && dp.topTracked !== t ? `；已追踪最高：${poolFullName(dp.topTracked.p, activePair)} ${modeName(dp.topTracked.mode)} ${fmtRate(dp.topTracked.rate)}` : ''}`);
         }
-        if (t.col.now != null && t.col.recent != null && t.col.recent > 0 && t.col.now >= t.col.recent * 1.8) {
-          subParts.push(`当前已冲至 ${fmtRate(t.col.now)}（按 24h ${fmtRate(t.col.recent)} 确认）`);
-        } else if (t.col.now != null && t.col.recent != null && t.col.recent > 0 && t.col.now < t.col.recent * 0.65) {
-          subParts.push(`当前已从 24h ${fmtRate(t.col.recent)} 回落`);
+        if (t.fading && t.col.now != null) {
+          subParts.push(`注意：当前已回落至 ${fmtRate(t.col.now)}（留意是否刚被摊薄或减产）`);
+        } else if (t.col.now != null && t.col.recent != null && t.col.recent > 0 && t.col.now >= t.col.recent * 1.8) {
+          subParts.push(`当前已冲至 ${fmtRate(t.col.now)}（按 24h ${fmtRate(t.col.recent)} 排序）`);
         } else if (t.rate != null && t.col.median != null && t.col.median > 0 && t.rate >= t.col.median * 2.5) {
           subParts.push(`7日仅 ${fmtRate(t.col.median)}（近期放量注意跟踪）`);
         }
@@ -1862,7 +1863,7 @@
     }
     setText($('pools-note'), mode === 'steady'
       ? `大字 = 7日与 24h 取低（按 ±${simW}% · ${fmtUsd(simUsd)}）· 点行算区间`
-      : `大字 = 当前与 24h 取低（跨池领先 ≥ ${Math.round(dailyMinGap * 100)}% 且 1 天回本建议换）· 点行算区间`);
+      : `大字 = 近 24h 年化（跨池领先 ≥ ${Math.round(dailyMinGap * 100)}% 且 1 天回本建议换）· 点行算区间`);
 
     const isPick = (p, colMode) => Boolean(dp?.top && dp.top.p === p && dp.top.mode === colMode);
     const named = (p, j) => Boolean(j && p.chain === j.to.chain && p.label === j.to.label);

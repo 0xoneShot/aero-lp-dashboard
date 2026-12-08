@@ -838,7 +838,7 @@ test('estimateMoveCost, poolTrendTag, and dailyPick evaluate daily rebalance opt
     9.31,
   )
 
-  // dailyPick in daily (24h-confirmed min(now, recent) + hysteresis) vs steady mode, payback tiers, untracked fallback, stale & stopped guards
+  // dailyPick in daily (24h median + hysteresis + fading guard) vs steady mode, payback tiers, untracked fallback, stale & stopped guards
   const mkRow = (chain, label, { here = null, stopped = false, stale = false, st, fe }) => ({
     p: { chain, chain_label: chain === 'eth' ? '以太坊' : chain === 'op' ? 'OP' : chain === 'arc' ? 'Arc' : chain === 'arb' ? 'Arbitrum' : 'Base', label, here, stopped, stale },
     st: { now: null, recent: null, median: null, steady: null, ...st },
@@ -862,11 +862,13 @@ test('estimateMoveCost, poolTrendTag, and dailyPick evaluate daily rebalance opt
   const dPick = dailyPick(rows, { mode: 'daily', simUsd: 10000, simLossRate: 3.0, gas1m, minGap: 0.15 })
   assert.equal(dPick.top.p.label, 'cbETH/cbBTC CL10')
   assert.equal(dPick.top.mode, 'staked')
-  assert.equal(dPick.top.rate, 3.32) // min(3.32, 4.49)
-  assert.equal(dPick.action, 'switch') // +138pp >= 15pp, +$37.8/day vs $9.31 cost => < 1 day payback
+  assert.equal(dPick.top.rate, 4.49) // pure 24h
+  assert.equal(dPick.curRate, 3.37) // quiet 6h on current fee pool does not distort its 24h baseline
+  assert.equal(dPick.top.fading, false)
+  assert.equal(dPick.action, 'switch') // +112pp >= 15pp, +$30.68/day vs $9.31 cost => < 1 day payback
   assert.ok(dPick.top.paybackDays < 1)
   assert.equal(dPick.top.trend.kind, 'hot')
-  assert.ok(Math.abs(dPick.top.netSpread - 0.32) < 1e-9)
+  assert.ok(Math.abs(dPick.top.netSpread - 1.49) < 1e-9)
 
   const sPick = dailyPick(rows, { mode: 'steady', simUsd: 10000, gas1m })
   assert.equal(sPick.top.p.label, 'WBTC CL10')
@@ -874,7 +876,7 @@ test('estimateMoveCost, poolTrendTag, and dailyPick evaluate daily rebalance opt
   assert.equal(sPick.top.samePool, true)
   assert.equal(sPick.action, 'switch') // +$2.74/day vs $4.00*0.50=$2.00 cost => 0.73d <= 1d
 
-  // Spike rejection & hysteresis band: a 3h spike (now=3.5, recent=1.18) is capped at 1.18; +18pp is held under 25pp USDC band but considered under 15pp BTC band
+  // Spike rejection & hysteresis band: a 3h spike (now=3.5, recent=1.18) stays at 24h 1.18; +18pp is held under 25pp USDC band but considered under 15pp BTC band
   const rSpikeAndBand = [
     mkRow('eth', 'P1', { here: 'unstaked', st: { now: 1.0, recent: 1.0, steady: 1.0 }, fe: { now: 1.0, recent: 1.0, steady: 1.0 } }),
     mkRow('base', 'P2', { st: { now: 3.5, recent: 1.18, steady: 1.18 }, fe: { now: 0.5, recent: 0.5, steady: 0.5 } }),
@@ -887,14 +889,28 @@ test('estimateMoveCost, poolTrendTag, and dailyPick evaluate daily rebalance opt
   assert.equal(btcBandConsider.top.clearsGap, true)
   assert.equal(btcBandConsider.action, 'consider') // +$4.93/day vs $9.31 cost => 1.89 days payback
 
-  // Dilution protection: pool whose now dropped to 0.90 despite 24h=2.50 scores 0.90 (never recommended)
+  // Dilution / epoch-cut warning: pool whose now dropped >35% below 24h still ranks by 24h (2.50), but flags fading and downgrades switch -> consider
   const rDiluted = [
     mkRow('base', 'P1', { here: 'staked', st: { now: 1.5, recent: 1.5, steady: 1.5 }, fe: { now: 0.5, recent: 0.5, steady: 0.5 } }),
     mkRow('op', 'P2', { st: { now: 0.9, recent: 2.5, steady: 2.0 }, fe: { now: 0.5, recent: 0.5, steady: 0.5 } }),
   ]
   const dilutedPick = dailyPick(rDiluted, { mode: 'daily', simUsd: 10000, gas1m })
-  assert.equal(dilutedPick.top.p.label, 'P1')
-  assert.equal(dilutedPick.action, 'stay_best')
+  assert.equal(dilutedPick.top.p.label, 'P2')
+  assert.equal(dilutedPick.top.rate, 2.5)
+  assert.equal(dilutedPick.top.fading, true)
+  assert.equal(dilutedPick.action, 'consider') // never green-lit as 'switch' while now has dropped >35% below 24h
+
+  // Quiet-session fee pool protection: unstaked pool with now=1.60 (still >= 65% of 24h=2.20) ranks at 24h 2.20 and switches cleanly
+  const rQuietFee = [
+    mkRow('base', 'P1', { here: 'staked', st: { now: 1.2, recent: 1.2, steady: 1.2 }, fe: { now: 0.5, recent: 0.5, steady: 0.5 } }),
+    mkRow('base', 'P2', { st: { now: 0.8, recent: 0.8, steady: 0.8 }, fe: { now: 1.6, recent: 2.2, steady: 1.8 } }),
+  ]
+  const quietFeePick = dailyPick(rQuietFee, { mode: 'daily', simUsd: 10000, gas1m })
+  assert.equal(quietFeePick.top.p.label, 'P2')
+  assert.equal(quietFeePick.top.mode, 'fee')
+  assert.equal(quietFeePick.top.rate, 2.2)
+  assert.equal(quietFeePick.top.fading, false)
+  assert.equal(quietFeePick.action, 'switch')
 
   // Same-pool staked<->fee uses lower 15pp gap (0.18 clears 0.15 and pays back fast on gas-only cost)
   const rSamePool = [
