@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.30.3 — 2026-12-08
+
+- 新增 **Symbiosis 跨链桥识别**：在 Base、以太坊、OP 与 Arc 的 `bridges` 配置中补齐 Symbiosis Bridge/Portal 合约（`0x5523…227e`、`0xe75c…9877`、`0x292f…4d62`），修复经 Symbiosis 跨链兑换（如 OP → Arc 且由 KyberSwap 执行器发币）到账被误判为策略内部单向入账进而触发区块对账告警的问题（`lib/config.mjs`、`test/synthetic.test.mjs`、`README.md`）。
+- 优化 **单签智能合约钱包识别（`accountKind`）**：除空代码账户与 EIP-7702 委托账户外，新增按 ERC-1967 实现槽识别标准单签智能合约钱包（Circle `SingleOwnerMSCA` `0xd206…9ec8`，如 OKX 等交易所提现使用的智能账户代理），将其归为普通外部账户不再报「未知合约」待确认；同步将 `code.json` 缓存升至 `v2` 以自动重检历史缓存为合约的对手方（`lib/ledger.mjs`、`src/run.mjs`、`test/synthetic.test.mjs`、`README.md`）。
+
 ## 1.30.2 — 2026-12-07
 
 - 优化 **「哪个池子利息高」表格可读性**：每个池子格固定统一按顺序展示 `当前`、`24h`、`7日` 三行参考（不再隐藏与大字相等的标签，方便一眼看出大字取了哪一边及盘中涨跌）；将精简的大字口径说明（`大字 = 当前与 24h 取低` / `大字 = 7日与 24h 取低`）从表格底部移至表格正上方，避免被手机浏览器底栏遮挡（`dashboard/index.html`、`test/page.test.mjs`、`README.md`）。
