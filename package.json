@@ -1,6 +1,6 @@
 {
   "name": "aero-lp-dashboard",
-  "version": "1.30.4",
+  "version": "1.30.5",
   "description": "Daily Aero LP earnings and overall P&L for tracked wallets on Base, Ethereum, OP and Arc",
   "scripts": {
     "update": "node src/update.mjs",
