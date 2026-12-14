@@ -1010,4 +1010,35 @@ test('poolFullName, partialHere dailyPick consolidation, and 3.5%+ unified pool 
   assert.ok(page.indexOf('id="pools-note"') < page.indexOf('class="lp-pools"'))
 })
 
+test('belowWaitText formats thin spread + low 24h cleanly and never duplicates 约 with monthsText', () => {
+  const { belowWaitText, monthsText } = pageFn(['ratefmt', 'putback', 'monthstext', 'waittext'], '({ belowWaitText, monthsText })')
+  assert.equal(monthsText(0.5), '不到 1 个月')
+  assert.equal(monthsText(11.4), '约 11.4 个月')
+  assert.equal(monthsText(30), '超过 2 年')
+
+  // Both spread < 80% AND 24h below loss line: never produces "24h 230% < 80%" or "磨底约约"
+  const both = belowWaitText(
+    { kind: 'thin', usual: 3.57, line: 3.01, spread: 0.56, recent: 2.30, recentBad: 'under', vol: 0.65 },
+    1500,
+    2400,
+    '',
+  )
+  assert.ok(both.includes('（利差 56% < 80%，且 24h 230% 低于损耗线）'), both)
+  assert.ok(!both.includes('约约'), both)
+  assert.ok(!both.includes('230% < 80%'), both)
+  assert.match(both, /磨底(约 [\d.]+ 个月|不到 1 个月|超过 2 年)追平死拿/)
+
+  // Spread < 80% with healthy 24h (no recentBad)
+  const onlyThin = belowWaitText(
+    { kind: 'thin', usual: 3.57, line: 3.01, spread: 0.56, recent: 3.20, recentBad: null, vol: 0.65 },
+    1500,
+    2400,
+    '',
+  )
+  assert.ok(onlyThin.includes('（利差 56% < 80%）'), onlyThin)
+  assert.ok(!onlyThin.includes('约约'), onlyThin)
+
+  // No template in dashboard/index.html prepends an extra 约 before monthsText(...)
+  assert.ok(!page.includes('磨底约${monthsText'))
+})
 

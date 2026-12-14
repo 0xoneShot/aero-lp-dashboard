@@ -394,11 +394,13 @@
   const fmtEth = (v) => fmtNum(v, v >= 0.1 ? 2 : 4);
   /* fmt:end */
   // Every yearly rate on the page: whole percents from 10%, one decimal below.
+  /* ratefmt:start */
   const rateText = (v, d = 0) => `${(v * 100).toFixed(Math.max(d, v < 0.1 ? 1 : 0))}%`;
   const fmtRate = (v) => (v == null || !Number.isFinite(v) ? '—' : rateText(v));
   // Two rates side by side (平常 and the loss line): a decimal more while they would read the same, as
   // the phone alerts write them (lib/alerts.mjs).
   const ratePair = (a, b) => { let d = 0; while (d < 2 && rateText(a, d) === rateText(b, d)) d++; return [rateText(a, d), rateText(b, d)]; };
+  /* ratefmt:end */
   const fmtTick = (v) => (Number.isInteger(v) ? usd0.format(v) : fmtUsd(v));
   const tone = (el, v) => { el.classList.toggle('lp-pos', v > 0); el.classList.toggle('lp-neg', v < 0); };
   /* parseday:start */
@@ -742,6 +744,7 @@
     return `${chain} ${isBtc ? `ETH/${lbl}` : `ETH/USDC ${lbl}`}`.trim();
   }
   /* sim:end */
+  /* monthstext:start */
   const monthsText = (m) => {
     if (!Number.isFinite(m)) return '很难追上';
     if (m < 1) return '不到 1 个月';
@@ -749,6 +752,7 @@
     const x = Math.round(m * 10) / 10;
     return `约 ${Number.isInteger(x) ? x : x.toFixed(1)} 个月`;
   };
+  /* monthstext:end */
   // What a range out for a day gets, judged as its phone alert judges it (lib/alerts.mjs out24; test/ checks
   // the two agree): by its own wallet's table. On a total or combined view (scope 'total') it is the row of
   // the one wallet the position names by its label (none, or a label two wallets share: nothing is judged),
@@ -776,16 +780,17 @@
   // of what withdrawing it gives to swap first so the new range takes all of it (its own liquidity only: the
   // rewards stay aside); a stopped gauge, or 平常 below the line, said instead; otherwise only the day. On a
   // total view (`apart`) the 平常 and loss line above the positions are the view's: the wallet's own are said.
+  /* waittext:start */
   function belowWaitText(v, P, costPrice, ownPrefix) {
     const [u, l] = ratePair(v.usual, v.line);
     if (v.kind === 'under') return `${ownPrefix ? `${ownPrefix}，` : ''}低于损耗线，先拿 ETH 等待。`;
     if (v.kind === 'thin') {
       const pts = v.spread < 0.01 ? '<1%' : `${Math.round(v.spread * 100)}%`;
       if (v.spread < REENTER.spread) {
-        const rec = v.recentBad === 'under' ? `，24h ${fmtRate(v.recent)}` : '';
+        const rec = v.recentBad === 'under' ? `，且 24h ${fmtRate(v.recent)} 低于损耗线` : '';
         const m = breakEvenMonths(v.usual, v.line, v.vol, P, costPrice);
-        const be = m != null ? (Number.isFinite(m) ? `磨底约${monthsText(m)}追平死拿，` : '利差过薄难追平死拿，') : '';
-        return `${ownPrefix || `7日 ${u} vs 损耗线 ${l}`}（利差 ${pts}${rec} < 80%），${be}先拿 ETH 等待。`;
+        const be = m != null ? (Number.isFinite(m) ? `磨底${monthsText(m)}追平死拿，` : '利差过薄难追平死拿，') : '';
+        return `${ownPrefix || `7日 ${u} vs 损耗线 ${l}`}（利差 ${pts} < 80%${rec}），${be}先拿 ETH 等待。`;
       }
       const why = v.recentBad === 'under' ? `24h ${fmtRate(v.recent)} 低于损耗线` : '24h 数据不全';
       return `${ownPrefix || `7日 ${u} vs 损耗线 ${l}`}，${why}，先拿 ETH 等待。`;
@@ -796,6 +801,7 @@
     }
     return '';
   }
+  /* waittext:end */
   const DAY_MS = 24 * 3600e3;
   function actOf(v, p, P, under, apart, costPrice) {
     const since = p.out_since;
@@ -826,7 +832,7 @@
     }
     if (under) {
       const m = breakEvenMonths(v.usual, v.line, v.vol, P, costPrice);
-      const beOk = m != null && Number.isFinite(m) ? ` · 磨底约${monthsText(m)}追平死拿` : '';
+      const beOk = m != null && Number.isFinite(m) ? ` · 磨底${monthsText(m)}追平死拿` : '';
       const head = `7日 ${u} 连续${v.atLeast ? '超过 ' : ''}${Math.floor(v.heldHours / 24)} 天高过损耗线 ${l} 至少 80%`;
       return { due: true, text: `已出区间满 24 小时 · ${apart ? `${own} · ` : ''}${head}${beOk} · 现价重挂 ${fmtUsd(nb.low)}–${fmtUsd(nb.high)}${swap}` };
     }
@@ -1202,7 +1208,7 @@
           const share = nb.low > 0 && nb.high > nb.low ? splitShare(nb.low, nb.high, P) : 0.5;
           const all = wallEth * (1 - share), part = all * REENTER.split;
           const m = breakEvenMonths(v.usual, v.line, v.vol, P, liveCost);
-          const beOk = m != null && Number.isFinite(m) ? ` · 磨底约${monthsText(m)}追平死拿` : '';
+          const beOk = m != null && Number.isFinite(m) ? ` · 磨底${monthsText(m)}追平死拿` : '';
           const bounds = nb.low > 0 && nb.high > nb.low ? ` · ±3.5% ${fmtUsd(nb.low)}–${fmtUsd(nb.high)}（40%分仓换 ${fmtEth(part)} ETH，全仓 ${fmtEth(all)} ETH）` : '';
           box.append(el('p', 'lp-act lp-act-due', `可以分批进池了${poolNote}：7日 ${u} 连续${v.atLeast ? '超过 ' : ''}${Math.floor(v.heldHours / 24)} 天高过损耗线 ${l} 至少 80%${beOk}${bounds}`));
         }
