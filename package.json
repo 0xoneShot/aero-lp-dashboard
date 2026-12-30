@@ -5,6 +5,8 @@
   "scripts": {
     "update": "node src/update.mjs",
     "test": "node --test test/*.test.mjs",
+    "verify:accounting": "node --test test/acceptance/accounting.test.mjs",
+    "verify:browser": "node --test test/acceptance/browser.test.mjs",
     "test:e2e": "node --test test/e2e/*.test.mjs",
     "build:site": "node scripts/build-site.mjs",
     "serve": "node scripts/serve.mjs",

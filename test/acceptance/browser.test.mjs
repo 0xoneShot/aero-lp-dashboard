@@ -1,0 +1,150 @@
+// Optional Playwright driver. Uses a new browser profile and only the locally built site.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import fs from 'node:fs'
+import http from 'node:http'
+import { once } from 'node:events'
+import path from 'node:path'
+import { a, b, replay } from './replay.mjs'
+import { deriveView } from '../../lib/views.mjs'
+
+const { chromium } = createRequire(import.meta.url)('playwright')
+const eth3600 = '0x' + ((2n ** 96n) * 60n / 1000000n).toString(16).padStart(64, '0') + '0'.repeat(64)
+
+async function serve(t, dir) {
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml' }
+  const files = new Map()
+  for (const name of fs.readdirSync(dir, { recursive: true })) {
+    const file = path.join(dir, name)
+    if (fs.statSync(file).isFile()) files.set('/' + name, file)
+  }
+  const server = http.createServer((req, res) => {
+    const file = files.get(req.url === '/' ? '/index.html' : req.url)
+    if (!file) return res.writeHead(404).end()
+    res.writeHead(200, { 'Content-Type': types[path.extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' })
+    res.end(fs.readFileSync(file))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  return 'http://127.0.0.1:' + server.address().port
+}
+
+test('decrypt, change scope, lose a view, switch wallets mid-refresh and age a live quote', { timeout: 60_000 }, async (t) => {
+  const run = replay(t)
+  const dir = run.build()
+  const origin = await serve(t, dir)
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH || (fs.existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
+    args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ serviceWorkers: 'block', timezoneId: 'Asia/Shanghai', viewport: { width: 390, height: 844 } })
+  page.setDefaultTimeout(5000)
+  const errors = []
+  page.on('pageerror', () => errors.push('page error'))
+  page.on('console', (m) => { if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) errors.push('console error') })
+  const single = origin + '/data/' + (await deriveView([a])).name + '.json'
+  const other = fs.readFileSync(path.join(dir, 'data', (await deriveView([b])).name + '.json'))
+  const first = run.json('out/summary.json')[0]
+  const ref = first.eth_ref_pool
+  const pools = new Set([ref, first.btc_ref_pool, ...first.curve.positions.map((p) => p.pool_address)])
+  let mode = 'normal', live = false
+  const delayed = Promise.withResolvers()
+  await page.context().route('**/*', (route) => {
+    const req = route.request(), url = req.url(), body = req.postData() ?? ''
+    const request = (url + body + JSON.stringify(req.headers())).toLowerCase()
+    if ([a, b].some((addr) => request.includes(addr.slice(2)))) errors.push('address in request')
+    if (url === single) {
+      if (mode === 'missing') return route.fulfill({ status: 404 })
+      if (mode === 'swapped') return route.fulfill({ body: other, contentType: 'application/json' })
+      if (mode === 'delay') { delayed.resolve(route); return }
+    }
+    if (new URL(url).origin === origin) return route.continue()
+    // No outbound traffic. Quote only the public reference pool; return unusable prices elsewhere.
+    let calls
+    try { calls = JSON.parse(body) } catch {}
+    const slot = (c) => c.method === 'eth_call' && pools.has(c.params?.[0]?.to) && c.params[0].data === '0x3850c7bd'
+    if (!Array.isArray(calls) || !calls.every(slot)) {
+      errors.push('unexpected external request')
+      return route.abort()
+    }
+    return route.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: calls.map((c) => ({
+      id: c.id, jsonrpc: '2.0', result: live && c.params[0].to === ref ? eth3600 : '0x' + '0'.repeat(128),
+    })) })
+  })
+  const at = (selector) => page.locator(selector)
+  const see = async (selector, text) => {
+    await at(selector).filter({ hasText: text }).waitFor({ state: 'visible' })
+    assert.equal(await at(selector).innerText(), text)
+  }
+  const enter = async (input) => {
+    await at('#gate-input').fill(input)
+    await at('#gate-go').click()
+  }
+  const refresh = async () => {
+    await at('#lp-refresh').click()
+    await at('#lp-refresh:enabled').waitFor()
+  }
+  await page.clock.setFixedTime(new Date('2027-01-02T04:01:00Z'))
+  await page.goto(origin)
+  await enter('0x' + 'e'.repeat(40))
+  await at('#gate-msg').filter({ hasText: '还没有数据' }).waitFor()
+  assert.equal(await at('#dash-root').isVisible(), false)
+  mode = 'swapped'
+  await enter(a)
+  await see('#gate-msg', '数据加载失败，请稍后再试。')
+  assert.equal(await at('#dash-root').isVisible(), false)
+
+  mode = 'normal'
+  await enter([b, a, b].join('\n'))
+  await see('#k-invested', '现值 $3,507，投入 $3,500')
+  await at('.lp-scope button').filter({ hasText: 'Alpha' }).click()
+  await see('#k-invested', '现值 $1,007，投入 $1,000')
+  await see('#k-pnl', '+$7.00')
+  await see('#k-earn', '$7.00')
+  await at('#lp-live').filter({ hasText: '实时价格暂时取不到' }).waitFor()
+  await refresh()
+  await see('#k-invested', '现值 $1,007，投入 $1,000')
+  await at('#lp-live').filter({ hasText: '还没有新数据' }).waitFor()
+  if (process.env.AERO_CAPTURE === '1') {
+    fs.mkdirSync('scratch', { recursive: true })
+    await at('#earn').screenshot({ path: 'scratch/synthetic-earn.png' })
+  }
+
+  await at('#site-switch').click()
+  await enter(a)
+  await see('#k-invested', '现值 $1,007，投入 $1,000')
+  mode = 'missing'
+  await refresh()
+  await at('#site-req').filter({ hasText: '这次更新没有生成' }).waitFor()
+  await see('#k-pnl', '+$7.00')
+  mode = 'normal'
+  await refresh()
+  await at('#site-req').waitFor({ state: 'hidden' })
+
+  // Release the older response only after a different wallet is visible.
+  mode = 'delay'
+  const pending = page.waitForRequest(single)
+  await at('#lp-refresh').click()
+  await pending
+  const held = await delayed.promise
+  await at('#site-switch').click()
+  await enter(b)
+  await see('#k-invested', '现值 $2,500，投入 $2,500')
+  await held.continue()
+  await at('#lp-refresh:enabled').waitFor()
+  await see('#k-invested', '现值 $2,500，投入 $2,500')
+  assert.deepEqual(await page.evaluate(() => window.dash.scopes().map((s) => s.key)), ['b'])
+
+  live = true
+  await refresh()
+  await see('#k-pnl', '+$1,100')
+  await page.clock.setFixedTime(new Date('2027-01-02T07:01:00Z'))
+  await refresh()
+  await at('#lp-asof.lp-neg').filter({ hasText: '3 小时没更新' }).waitFor()
+  await see('#k-pnl', '$0.00')
+  await see('#k-invested', '现值 $2,500，投入 $2,500')
+  assert.deepEqual(errors, [])
+})

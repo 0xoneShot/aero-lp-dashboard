@@ -1,6 +1,6 @@
 # Aero LP 看板工程规则
 
-先读 [通用工程流程](docs/engineering-workflow.md) 和 README 的「隐私」「自动更新」「口径」。以下边界适用于代码、测试、文档和交接。
+先读 [通用工程流程](docs/engineering-workflow.md)、[看板验收地图](docs/verification.md) 和 README 的「隐私」「自动更新」「口径」。以下边界适用于代码、测试、文档和交接。
 
 ## 数据与发布
 
