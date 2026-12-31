@@ -123,7 +123,7 @@
   .site-add-list button { padding: 2px 10px; font-size: 12px; }
   .site-req { max-width: 1200px; margin: -4px auto 12px; font-size: 13px; line-height: 1.6; color: var(--color-fg-muted); text-align: right; }
   .site-req.bad { color: var(--color-bad); }
-  .site-req button, .gate-form .gate-track { font: inherit; font-size: 12px; color: var(--color-fg); background: transparent; border: 1px solid var(--color-border-line); border-radius: 999px; padding: 2px 10px; margin-left: 6px; cursor: pointer; }
+  .site-req button, .gate-form .gate-track, .gate-form .gate-cancel { font: inherit; font-size: 12px; color: var(--color-fg); background: transparent; border: 1px solid var(--color-border-line); border-radius: 999px; padding: 2px 10px; margin-left: 6px; cursor: pointer; }
   .site-add input:focus-visible, .site-add button:focus-visible, .site-req button:focus-visible, .gate-form .gate-track:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
   .dash-skeleton { color: transparent !important; background: var(--skeleton); border-radius: 6px; }
   .ae-chart.dash-skeleton { min-height: 240px; }
@@ -221,13 +221,12 @@
       if (fresh || !keys.includes(params.scope)) params.scope = keys.includes('total') ? 'total' : keys[0]
       fire()
     }
-    // Each load or 换地址 bumps seq; a background reload that comes back after one of them is dropped,
-    // so data for the previous addresses can never replace what is on screen now.
+    // Each explicit load supersedes earlier refreshes. A cancelled load cannot change the view.
     let seq = 0
-    async function load(list) {
+    async function load(list, active) {
       const my = ++seq
       const view = await openView(list)
-      if (my !== seq) return false
+      if (my !== seq || !active()) return false
       if (!view) return false
       const fresh = norm(list) !== (current && norm(current))
       current = list
@@ -263,7 +262,6 @@
       scopes: () => (store.summary.status === 'ok' ? store.summary.data.map((r) => ({ key: r.scope, label: r.scope_label })) : []),
       colors: ['var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'var(--series-4)', 'var(--series-5)', 'var(--series-6)'],
       refresh: reload,
-      stop() { seq++; current = null; requests = []; added = []; gone = false },
       setLink() {},
       exists,
       request,
@@ -283,7 +281,10 @@
   <form id="gate-form" class="gate-form" novalidate>
     <label for="gate-input">钱包地址</label>
     <textarea id="gate-input" rows="3" placeholder="0x…" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
-    <button type="submit" id="gate-go">查看</button>
+    <div class="site-add-row">
+      <button type="submit" id="gate-go">查看</button>
+      <button type="button" id="gate-cancel" class="gate-cancel" hidden>返回看板</button>
+    </div>
     <p id="gate-msg" class="gate-msg" role="status" aria-live="polite"></p>
     <button type="button" id="gate-track" class="gate-track" hidden>追踪新地址，合起来看</button>
   </form>
@@ -310,6 +311,7 @@
     const $ = (id) => document.getElementById(id)
     const gate = $('gate'), root = $('dash-root')
     const form = $('gate-form'), input = $('gate-input'), msg = $('gate-msg'), go = $('gate-go'), track = $('gate-track')
+    const switchButton = $('site-switch'), backButton = $('gate-cancel')
     const KEY = 'aero-addresses', PENDING = 'aero-pending', KNOWN = 'aero-known', NOTED = 'aero-noted', DROPS = 'aero-drops'
     const read = (k) => { try { return JSON.parse(localStorage.getItem(k) ?? 'null') } catch { return null } }
     const write = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)) } catch {} }
@@ -320,7 +322,6 @@
     const addressesIn = (text) => [...new Set((text.match(/0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g) ?? []).map((a) => a.toLowerCase()))]
     const MAX = 6, ADDS = 3 // addresses in one combined view, new ones in one request (lib/requests.mjs LIMITS)
     // Tracked addresses this device has opened: a new address typed alone can be asked for through one.
-    // Forgotten on 换地址, with everything else this device kept.
     const known = () => (Array.isArray(read(KNOWN)) ? read(KNOWN) : [])
     const save = (list) => { write(KEY, list); write(KNOWN, [...new Set([...list, ...known()])].slice(0, 12)) }
     // Addresses this device asked the job to stop tracking in the last two hours: the views published
@@ -328,11 +329,50 @@
     const recentDrops = () => (Array.isArray(read(DROPS)) ? read(DROPS) : []).filter((x) => x && Date.now() - x.ts < 2 * 3600_000)
     const dropped = (a) => recentDrops().some((x) => x.address === a)
     const markDrops = (as) => write(DROPS, [...recentDrops().filter((x) => !as.includes(x.address)), ...as.map((address) => ({ address, ts: Date.now() }))].slice(-20))
-    // Each 换地址 starts a new generation: anything still under way from before it does nothing.
-    let gen = 0
+    // A confirmed change invalidates operations tied to the previous view.
+    let gen = 0, edit = null
+
+    function closeEdit() {
+      if (!edit) return
+      const goBack = history.state?.aeroAddressEdit === true
+      finishEdit()
+      if (goBack) {
+        history.replaceState({ aeroAddressEdit: true }, '')
+        history.back()
+      }
+    }
+    function finishEdit() {
+      edit = null
+      track.onclick = null
+      track.disabled = false
+      track.hidden = true
+      backButton.hidden = true
+      input.value = ''
+      gate.hidden = true
+      root.hidden = false
+      switchButton.focus()
+    }
+    addEventListener('popstate', () => { if (edit) finishEdit() })
+    backButton.addEventListener('click', closeEdit)
+    gate.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && edit) { event.preventDefault(); closeEdit() }
+    })
     const showGate = (text = '') => { root.hidden = true; gate.hidden = false; msg.textContent = text; go.disabled = false; track.hidden = true }
     const showDash = (list) => { gate.hidden = true; root.hidden = false; $('site-addrs').textContent = list.map(short).join(' + '); $('site-addrs').title = list.join('\n'); $('site-add-open').hidden = !dash.canRequest(); dispatchEvent(new Event('resize')) }
-    async function openList(list, my = gen) { if (await dash.load(list) && my === gen) { save(list); showDash(list); return true } return false }
+    async function openList(list, my = gen, active = () => !edit, replace = false) {
+      const valid = () => my === gen && active()
+      const previous = dash.current()
+      if (!valid() || !await dash.load(list, valid) || !valid()) return false
+      if (replace && previous && norm(previous) !== norm(list)) {
+        gen++
+        setPending(null)
+        openPanel(false)
+      }
+      save(list)
+      showDash(list)
+      if (edit) closeEdit()
+      return true
+    }
 
     // ---- a request on its way to the hourly job (lib/requests.mjs) ----
     // { want: the addresses to open together once published, from: the tracked wallet whose inbox carries
@@ -478,16 +518,16 @@
         // Read what the job last published first: on waking, the view on screen may be hours old.
         await dash.refresh()
         const p = pending
-        if (!p || my !== gen) return
+        if (!p || my !== gen || root.hidden) return
         if (await dash.exists(p.want)) {
-          if (my !== gen || pending !== p) return
+          if (my !== gen || root.hidden || pending !== p) return
           if (await openList(p.want, my)) {
             setPending(null)
             note(p.add.length ? `已加上 ${say(p.add)}，现在看的是合在一起的看板。` : '已经合在一起看了。')
           }
           return
         }
-        if (my !== gen || pending !== p) return
+        if (my !== gen || root.hidden || pending !== p) return
         // Remembered once the job has read the newest request: its answer is published only for a few days.
         const o = outcome(p)
         if (o.heard && p.heard !== p.reqs.at(-1)) setPending({ ...p, heard: p.reqs.at(-1) })
@@ -499,8 +539,11 @@
         // on its own, the combined view gave way to newer ones and is asked for again.
         if (read) {
           const members = q.group ?? q.want, alone = []
-          for (const a of members) if (await dash.exists([a])) alone.push(a)
-          if (my !== gen || pending !== q) return
+          for (const a of members) {
+            if (root.hidden || my !== gen) return
+            if (await dash.exists([a])) alone.push(a)
+          }
+          if (my !== gen || root.hidden || pending !== q) return
           const lost = q.add.filter((x) => !alone.includes(x.address))
           if (lost.length && !o.heard) { setPending(null); setStatus(`${say(lost)} 已经不再追踪。`, { bad: true, actions: [['知道了', () => setStatus('')]] }); return }
           if (alone.length < members.length) return // still catching up
@@ -638,20 +681,25 @@
     // ---- the gate ----
     input.addEventListener('input', () => { track.hidden = true })
     async function open(list, fromSaved) {
-      const my = gen
+      const my = gen, draft = edit
+      const active = () => my === gen && edit === draft
       go.disabled = true
       track.hidden = true
       msg.textContent = '正在查找…'
       try {
-        if (await openList(list, my)) { renderStatus(); checkPending(); return }
-        if (my !== gen) return
+        if (await openList(list, my, active, !!draft)) { renderStatus(); checkPending(); return }
+        if (!active()) return
         // No data for them together: which are tracked on their own?
         const tracked = []
-        for (const a of list) if (await dash.exists([a])) tracked.push(a)
+        for (const a of list) {
+          if (!active()) return
+          if (await dash.exists([a])) tracked.push(a)
+        }
+        if (!active()) return
         const fresh = list.filter((a) => !tracked.includes(a))
         // An address typed alone that this device has seen next to a tracked one can be asked for through it.
         const via = !tracked.length && list.length === 1 ? await sender(known().filter((k) => k !== list[0])) : null
-        if (my !== gen) return
+        if (!active()) return
         if (!tracked.length && !via) showGate(`${list.length > 1 ? '这几个地址' : '这个地址'}还没有数据。要追踪新地址：先打开一个已经在看板上的地址，再点“加地址”；或者把一个已经在看板上的地址和新地址一起输入。`)
         else if (list.length > MAX) showGate(`最多合在一起看 ${MAX} 个地址。`)
         else if (fresh.length > ADDS) showGate(`一次最多追踪 ${ADDS} 个新地址。`)
@@ -661,6 +709,7 @@
           track.textContent = via ? '追踪这个地址' : fresh.length ? '追踪新地址，合起来看' : '合起来看'
           track.hidden = false
           track.onclick = async () => {
+            if (!active()) return
             track.disabled = true
             msg.textContent = '正在提交…'
             try {
@@ -669,26 +718,49 @@
               // the group), and opened alone once ready.
               await send({ want: list, from, add: fresh.map((address) => ({ address, name: '' })), drop: [], tries: 0, ...(via ? { group: [from, ...list] } : {}) }, my)
               // Meanwhile the tracked ones, together if they have a view, else the first.
+              if (!active()) return
               const first = via ? [via] : tracked.length > 1 && (await dash.exists(tracked)) ? tracked : [tracked[0]]
-              if (await openList(first, my)) renderStatus()
-            } catch { msg.textContent = '提交失败，请稍后再试。' } finally { track.disabled = false }
+              if (await openList(first, my, active)) renderStatus()
+            } catch { if (active()) msg.textContent = '提交失败，请稍后再试。' } finally { if (active()) track.disabled = false }
           }
         }
       } catch {
-        if (my === gen) showGate('数据加载失败，请稍后再试。')
+        if (active()) showGate('数据加载失败，请稍后再试。')
       }
-      if (fromSaved && my === gen) input.value = list.join('\n')
+      if (fromSaved && active()) input.value = list.join('\n')
     }
     form.addEventListener('submit', (e) => {
       e.preventDefault()
+      if (go.disabled || track.disabled) return
       const list = addressesIn(input.value)
       if (!list.length) { msg.textContent = '请输入以 0x 开头的 42 位钱包地址。'; return }
       open(list, false)
     })
-    $('site-switch').addEventListener('click', () => { gen++; for (const k of [KEY, KNOWN, NOTED, DROPS]) write(k, null); setPending(null); openPanel(false); dash.stop(); input.value = ''; showGate() })
+    switchButton.addEventListener('click', () => {
+      if (!dash.current() || edit) return
+      // A marker without the draft lets Back dismiss the editor. Forward/reload
+      // only restores the dashboard, since drafts are kept in memory.
+      const scopeIndex = dash.scopes().findIndex(({ key }) => key === dash.params().scope)
+      const state = { aeroAddressEdit: true, scopeIndex }
+      if (history.state?.aeroAddressEdit === true) history.replaceState(state, '')
+      else history.pushState(state, '')
+      edit = {}
+      input.value = ''
+      track.onclick = null
+      backButton.hidden = false
+      showGate()
+      input.focus()
+    })
     const list = read(KEY)
-    if (Array.isArray(list) && list.length) open(list, true)
-    else showGate()
+    if (Array.isArray(list) && list.length) {
+      const index = history.state?.aeroAddressEdit === true ? history.state.scopeIndex : -1
+      // A new document must create its own same-document entry on the next edit.
+      if (history.state?.aeroAddressEdit === true) history.replaceState(null, '')
+      open(list, true).then(() => {
+        const scope = Number.isInteger(index) && dash.scopes()[index]?.key
+        if (scope && !root.hidden) dash.setParams({ scope })
+      })
+    } else showGate()
   })()
 </script>
 </body>
