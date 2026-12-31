@@ -121,6 +121,15 @@ for (const [kind, lp, cash, invested, received, profit] of [
   })
 }
 
+test('public hourly diagnostics distinguish route gates without exposing the receipt', (t) => {
+  const { run } = rows(t, 'normal')
+  for (const [variant, gate] of [['unknown-log', 'EVENT_SET'], ['context', 'CALL_CONTEXT']]) {
+    run.rejectNext('direct-collect-route-' + variant, {
+      hourly: true, reason: /unverified direct collect/, diagnostic: gate + ' lib/collect.mjs#linkDirectCollects',
+    })
+  }
+})
+
 for (const [faults, reason] of [
   [['extra', 'outgoing', 'hidden', 'masked', 'unavailable'], /unverified direct collect/],
   [['entry', 'manager', 'pool', 'ticks', 'recipient', 'tokens'], /unverified direct collect/],
@@ -167,7 +176,7 @@ test('an unrelated external payment of the same 107 to B is capital on both pass
 
 test('a dropped deposit cannot replace the last good output or advance the hourly scan', (t) => {
   const good = rows(t, 'normal')
-  good.run.rejectNext('omit-deposit', { hourly: true })
+  good.run.rejectNext('omit-deposit', { hourly: true, diagnostic: 'BALANCE lib/reconcile.mjs#reconcileBalances' })
   amounts(good.run.json('out/summary.json').find((r) => r.scope === 'a'), 1000, 1007)
   // Even a self-consistent old result is wrong if capital is understated.
   const wrong = { ...good.summary.a, invested_usd: good.summary.a.invested_usd - 200 }

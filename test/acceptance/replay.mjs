@@ -69,7 +69,7 @@ export function replay(t, scenario = 'normal') {
   }
   // Simulate the next refresh in the same installation. An invalid attempt
   // must leave the complete last good output available to the site builder.
-  function rejectNext(next, { hourly = false, reason = /wallet balance does not match recorded movements/ } = {}) {
+  function rejectNext(next, { hourly = false, diagnostic, reason = /wallet balance does not match recorded movements/ } = {}) {
     assert.ok(ok)
     const previous = out()
     const vars = { ...offline, SCENARIO: next }
@@ -86,6 +86,10 @@ export function replay(t, scenario = 'normal') {
       assert.equal(hourlyPass.status, 1)
       assert.match(hourlyPass.stderr, /Accounting unavailable: transfer reconciliation failed/)
       assert.doesNotMatch(hourlyPass.stderr, /wallet balance does not match|ambiguous payment|one-sided internal|unverified direct collect|position history|position valuation/)
+      if (diagnostic) {
+        const lines = hourlyPass.stderr.split('\n').filter((l) => l.includes('Accounting unavailable'))
+        assert.deepEqual(lines, ['Accounting unavailable: transfer reconciliation failed [' + diagnostic + ']'])
+      }
       assert.match(json('data/cache/last-error.json').text, reason)
       assert.deepEqual(out(), previous)
       const kept = cache()

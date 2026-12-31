@@ -10,12 +10,15 @@
 | 链头、时间映射和切日 | `node --test test/time.test.mjs` | 对照出块时间和逐块查找，覆盖同秒多块、变速、截止回退和缓存大小。 |
 | 页面、解密、刷新、地址切换 | `npm run verify:browser` | 本机回环站点，390 像素视口。拒绝未知地址和错配密文，合计切单户，刷新保留选择，404 保留上次读数并警告，旧响应不能覆盖新钱包。晚到转账和历史报价恢复后，页面盈亏均为 +7。模拟 ETH 从 2500 到 3600，过期后恢复快照并显示警告。 |
 | 扫描、缓存、刷新回退和提醒 | `npm run test:e2e` | 检查重试、超时、进程退出、恢复和提醒输出。更新与提醒测试使用替身，站点构建使用真实脚本。 |
+| 整点对账拒绝 | `npm run test:e2e` 和 `node --test --test-name-pattern='public hourly diagnostics' test/acceptance/accounting.test.mjs` | 仅最终拒绝可附固定类别及函数名。未知项和含额外地址的首次尝试只给通用提示。fresh 不显示类别。伪造堆栈、代码、金额及多行文本不得透出。 |
 | 定时、发布和公开侧信道 | `node --test test/workflows.test.mjs test/fresh.test.mjs test/cache.test.mjs test/requests.test.mjs` | 检查工作流文本、时间填充、输出脱敏、缓存和视图大小。fresh 失败时 full 回退到整点结果，quick 停止发布。 |
 | 单笔分类、跨链配对、页面公式 | `node --test test/synthetic.test.mjs test/crosschain.test.mjs test/page.test.mjs` | 用手工交易和固定随机序列缩小差异。 |
 
 浏览器命令需要本机可解析的 `playwright` 和 Chromium，可用 `CHROMIUM_PATH` 指定浏览器。驱动未安装时命令失败，不会自动下载。加 `AERO_CAPTURE=1` 可在忽略目录生成 `scratch/synthetic-earn.png`。浏览器只放行本机站点，实时读价由测试应答。
 
 ## 核验依据
+
+路由领取的三项检查按顺序执行。`ATTRIBUTION` 对应归属唯一性，`CALL_CONTEXT` 对应入口、选择器与附带值的组合，`EVENT_SET` 对应允许的事件集合。类别只定位首个拒绝点，不能据此认定资金性质或放宽校验。白名单见 `lib/reconcile.mjs`，新增公开类别须单独审查。
 
 `test/acceptance/replay.mjs` 为每次回放创建临时目录和独立子进程。`chain.mjs` 提供四条链的合成扫描起点、区块、合约读数和时钟。实际执行 fresh 更新、记账、扫描不变量和成功后的曲线检查。成功与失败都比较缓存字节和公开输出。比较增减一笔合法转账前后三个加密视图的文件名、大小和解密范围。此检查只覆盖同一填充区间，不度量真实网络或运行时间泄露。
 

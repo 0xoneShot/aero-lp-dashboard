@@ -123,8 +123,12 @@ async function here() {
     // parent says that it failed).
     if (HUSH) return end(1)
     if (PUBLIC_LOG || EXTRA_WALLETS.length || PAUSED_WALLETS.length) {
-      if (PUBLIC_LOG && e instanceof ReconciliationError) console.error('Accounting unavailable: transfer reconciliation failed')
-      else console.error(quiet(text).split('\n').slice(0, 12).join('\n'))
+      if (PUBLIC_LOG && e instanceof ReconciliationError) {
+        // Suppress details on the optional first attempt. Only the final
+        // configured-wallet failure may name a reviewed validation gate.
+        const label = EXTRA_WALLETS.length ? undefined : ReconciliationError.diagnostic(e)
+        console.error('Accounting unavailable: transfer reconciliation failed' + (label ? ' [' + label + ']' : ''))
+      } else console.error(quiet(text).split('\n').slice(0, 12).join('\n'))
       if (!FRESH) {
         try {
           fs.mkdirSync(path.resolve('data/cache'), { recursive: true })

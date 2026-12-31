@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildLedger, owedPrincipal, positionsAt, gaugesAt, isExternal, accountKind } from '../lib/ledger.mjs'
-import { reconcileEvent } from '../lib/reconcile.mjs'
+import { reconcileEvent, ReconciliationError } from '../lib/reconcile.mjs'
 import { linkDirectCollects } from '../lib/collect.mjs'
 import { costLinks } from '../lib/alerts.mjs'
 import { escrowAt, cowOrder } from '../lib/orders.mjs'
@@ -124,6 +124,18 @@ test('direct collect needs matching ownership, ticks, token amounts, order and a
     [...payout, transfer(USDC, WA, EOA, 1)], [...payout, burn, decrease(1, 2, 0, 5)],
     [burn, decrease(1, 2, 0, 6), ...payout], [decrease(1, 2, 0, 5), ...payout],
   ]) await assert.rejects(check(logs), /unverified direct collect/)
+})
+
+test('a routed claim without a unique position remains unverified before checking its context', async () => {
+  const hash = num(101), blockHash = num(102)
+  const receipt = { hash, status: 'success', block: 101, index: 0, from: WA, to: EOA, value: '0' }
+  const logs = [collect(1, WB, 0, 7), { address: POOL, topics: [TOPIC.PoolCollect], data: words(WB, 0, 7) }]
+    .map((l, logIndex) => ({ ...l, logIndex, transactionHash: hash, transactionIndex: 0, blockNumber: 101n, blockHash, removed: false }))
+  const proof = { ...receipt, logs, transactionHash: hash, transactionIndex: 0, blockNumber: 101n, blockHash }
+  const evidence = { read: (fn) => fn(), client: { getTransactionReceipt: () => proof } }
+  await assert.rejects(linkDirectCollects({
+    chain: CHAINS.base, wallets: WALLETS, ledger: {}, receipts: { [hash]: { ...receipt, logs } }, evidence,
+  }), (e) => ReconciliationError.diagnostic(e) === 'ATTRIBUTION lib/collect.mjs#linkDirectCollects')
 })
 
 test('manager payments need evidence even when no position topic survives', async () => {

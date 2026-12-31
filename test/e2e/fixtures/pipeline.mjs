@@ -16,13 +16,24 @@ const out = reportDirectory()
 fs.mkdirSync(out, { recursive: true })
 // What the pass leaves in the cache: a scan moved on, and a file that was not there.
 const scan = JSON.parse(fs.readFileSync('data/cache/scan.json', 'utf8'))
-fs.writeFileSync('data/cache/scan.json', JSON.stringify({ ...scan, scannedTo: (scan.scannedTo ?? 0) + 100 }))
+// Use the same atomic replacement as lib/scan.mjs. A checkpoint retains
+// an open descriptor to the old scan until the pass is accepted.
+fs.writeFileSync('data/cache/scan.json.tmp', JSON.stringify({ ...scan, scannedTo: (scan.scannedTo ?? 0) + 100 }))
+fs.renameSync('data/cache/scan.json.tmp', 'data/cache/scan.json')
 fs.writeFileSync('data/cache/written-by-the-pass.json', '{}')
 // A count of the runs, kept outside the cache (which a fresh pass puts back).
 const runs = (fs.existsSync('runs') ? Number(fs.readFileSync('runs', 'utf8')) : 0) + 1
 fs.writeFileSync('runs', String(runs))
 fs.appendFileSync('envs', JSON.stringify({ fresh: process.env.AERO_FRESH ?? null, pause: process.env.AERO_PAUSE_EXTRAS ?? null, child: process.env.AERO_UPDATE_CHILD ?? null, step: process.env.STEP_EXTRA_MINUTES ?? null, catchUp: process.env.CATCH_UP_MINUTES ?? null }) + '\n')
 console.error(`[stub] pass ${runs} read to ${scan.scannedTo + 100}`)
+if (mode === 'rejection') {
+  const { ReconciliationError } = await import('../../../lib/reconcile.mjs')
+  const trap = 'private-fixture 99999999 0xabcdef0123456789\n::warning::secret'
+  const error = new ReconciliationError(trap, process.env.STUB_GATE)
+  error.code = 'spoofed'
+  error.stack += '\n    at fake (file:///private-fixture/lib/reconcile.mjs:134:1)'
+  throw error
+}
 if (mode === 'hang') { fs.writeFileSync('pid', String(process.pid)); console.log('[stub] hanging'); await new Promise(() => { setInterval(() => {}, 1000) }) }
 if (mode === 'exit') process.exit(7)
 if (mode === 'unsettled') await new Promise(() => {})

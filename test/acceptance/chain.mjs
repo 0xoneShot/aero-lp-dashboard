@@ -127,6 +127,7 @@ const trade = collect ? tx(base - 25, operator ? sender : a, route ? router : np
     { address: variant === 'manager' ? router : npm, topics: [TOPIC.Collect, hex(scenario === 'direct-collect-wrong-id' || variant === 'id' ? 2 : 1)], data: hex(destination, 0, payout) },
     ...(variant === 'duplicate' ? [{ address: npm, topics: [TOPIC.Collect, hex(1)], data: hex(destination, 0, payout) }] : []),
   ]),
+  ...(variant === 'unknown-log' ? [{ address: router, topics: [hex(999)], data: hex(999) }] : []),
   ...(terminal ? [{ address: npm, topics: [TOPIC.Transfer, hex(a), hex(ZERO), hex(1)], data: '0x' }] : []),
 ]) : rawSwap && tx(base - 25, a, pool, [
   send(WETH, a, pool, 10n ** 18n),
@@ -231,7 +232,8 @@ for (const c of Object.values(CHAINS)) {
     },
     async getTransaction({ hash }) {
       assert.equal(hash, trade.hash)
-      const input = truncated ? toFunctionSelector('collect((uint256,address,uint128,uint128))') : trade.selector
+      const input = truncated ? toFunctionSelector('collect((uint256,address,uint128,uint128))') :
+        variant === 'context' ? toFunctionSelector('collect(address,int24,int24,uint128,uint128)') : trade.selector
       return { from: trade.from, to: trade.to, input, value: 0n }
     },
     async getTransactionReceipt({ hash }) {

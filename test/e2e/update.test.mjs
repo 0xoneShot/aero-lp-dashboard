@@ -168,6 +168,28 @@ test('in the job a failed hourly pass says what failed without its figures', asy
   done(dir)
 })
 
+test('reconciliation exposes only fixed diagnostics on final public hourly failures', async () => {
+  const generic = 'Accounting unavailable: transfer reconciliation failed'
+  const known = generic + ' [ATTRIBUTION lib/collect.mjs#linkDirectCollects]'
+  const job = { AERO_CONFIG: ONE, STUB: 'rejection', GITHUB_ACTIONS: 'true' }
+  for (const [gate, extras, expected] of [
+    ['ATTRIBUTION', false, [known]],
+    ['ATTRIBUTION', true, [generic, known]],
+    ['ATTRIBUTION\n::error::private-fixture', false, [generic]],
+    ['__proto__', false, [generic]],
+  ]) {
+    const dir = workdir({ extras }), before = cacheOf(dir)
+    const r = await update(dir, { ...job, STUB_GATE: gate })
+    assert.equal(r.code, 1)
+    assert.deepEqual(r.out.split('\n').filter((s) => s.includes('Accounting unavailable')), expected)
+    assert.doesNotMatch(r.out, /private-fixture|99999999|abcdef0123456789|spoofed|::warning::|::error::|134:1/)
+    const saved = cacheOf(dir)
+    assert.match(JSON.parse(saved['last-error.json']).text, /private-fixture/)
+    assert.equal(saved['scan.json'], before['scan.json'])
+    done(dir)
+  }
+})
+
 test('in the job a fresh pass says only whether it went through: nothing the pass or its checks print', async () => {
   const JOB = { AERO_FRESH: '1', GITHUB_ACTIONS: 'true' }
   const dir = workdir(), before = cacheOf(dir)
