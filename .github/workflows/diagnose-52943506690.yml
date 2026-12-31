@@ -1,0 +1,95 @@
+name: One-time isolated reconciliation check 52943506690
+on:
+  push:
+    branches: [dev-check-52943506690]
+
+permissions: {}
+
+jobs:
+  classify:
+    if: >-
+      github.repository == '0xoneShot/aero-lp-dashboard' &&
+      github.ref == 'refs/heads/dev-check-52943506690' &&
+      github.event.created && !github.event.deleted && !github.event.forced &&
+      github.run_number == '1' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - name: Check immutable public source and run synthetic containment tests
+        if: runner.debug != '1'
+        id: preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=16d196a2478b4afa255115add3b12e2b7f1e7c12
+          git init -q
+          GIT_TERMINAL_PROMPT=0 git fetch -q --depth=2 --no-tags https://github.com/0xoneShot/aero-lp-dashboard.git "$GITHUB_SHA"
+          git checkout -q --detach "$GITHUB_SHA"
+          [[ "$(git show -s --format=%P HEAD)" = "$base" ]]
+          git diff --exit-code --quiet "$base" HEAD -- . ':!diag' ':!.github/workflows/diagnose-52943506690.yml' ':!test/acceptance/branches.test.mjs'
+          runtime=$(find "$RUNNER_TOOL_CACHE/node" -path '*/24.*/x64/bin/node' -type f | sort -V | tail -1)
+          [[ -x "$runtime" ]]
+          export PATH="$(dirname "$runtime"):$PATH"
+          echo "$(dirname "$runtime")" >> "$GITHUB_PATH"
+          npm ci --ignore-scripts --no-audit --no-fund >/dev/null 2>&1
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" timeout -k 2 120 bash diag/verify.sh >/dev/null 2>&1
+
+      - name: Check exact immutable cache
+        id: lookup
+        if: runner.debug != '1' && steps.preflight.outcome == 'success'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: cache.enc
+          key: scan-cache-52943506690-1
+          lookup-only: true
+
+      - name: Restore encrypted input only
+        id: restored
+        if: >-
+          runner.debug != '1' &&
+          steps.lookup.outputs.cache-hit == 'true' &&
+          steps.lookup.outputs.cache-matched-key == 'scan-cache-52943506690-1'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: cache.enc
+          key: scan-cache-52943506690-1
+
+      - name: Stop if prerequisites are not met
+        if: >-
+          runner.debug == '1' ||
+          steps.restored.outputs.cache-hit != 'true' ||
+          steps.restored.outputs.cache-matched-key != 'scan-cache-52943506690-1'
+        run: |
+          printf '%s\n' 'DIAG {"constraint":"INSUFFICIENT"}'
+          exit 1
+
+      - name: Single bounded check and fixed output
+        if: >-
+          runner.debug != '1' &&
+          steps.preflight.outcome == 'success' &&
+          steps.restored.outputs.cache-hit == 'true' &&
+          steps.restored.outputs.cache-matched-key == 'scan-cache-52943506690-1'
+        shell: bash
+        timeout-minutes: 4
+        env:
+          AERO_CONFIG: ${{ secrets.AERO_CONFIG }}
+        run: |
+          set +x
+          exec 2>/dev/null
+          ulimit -c 0
+          set -uo pipefail
+          SECONDS=0
+          binding=$AERO_CONFIG
+          unset AERO_CONFIG NODE_OPTIONS NODE_PATH NODE_DEBUG
+          invalid='{"constraint":"INSUFFICIENT"}'
+          result=$invalid
+          if [[ -n "$binding" && -f cache.enc && ! -L cache.enc && "${RUNNER_DEBUG-}" != 1 ]]; then
+            result=$(
+              { printf '%s\0' "$binding"; cat cache.enc; } |
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" timeout -k 2 175 bash diag/run.sh read |
+              env -i PATH="$PATH" node diag/filter.mjs
+            ) || result=$invalid
+          fi
+          unset binding
+          if (( SECONDS < 180 )); then sleep "$((180 - SECONDS))"; fi
+          printf 'DIAG %s\n' "$result"
