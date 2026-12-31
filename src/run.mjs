@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { client, clientOf, pmap, rawRpc } from '../lib/rpc.mjs'
 import { scan } from '../lib/scan.mjs'
-import { reconcileBalances, reconcileEvent } from '../lib/reconcile.mjs'
+import { reconcileBalances, reconcileEvent, reconcileClaimable } from '../lib/reconcile.mjs'
 import { linkDirectCollects } from '../lib/collect.mjs'
 import { collectReadBudget } from '../lib/collect-history.mjs'
 import { buildLedger, isExternal, owedPrincipal, positionsAt, gaugesAt, accountKind } from '../lib/ledger.mjs'
@@ -420,6 +420,7 @@ const snapCache = readJson(SNAP_CACHE, {})
   for (const k of Object.keys(snapCache)) { const p = k.split(':'), wk = p.length === 3 ? p[1] : p[0]; if (/^x[0-9a-f]{8}$/.test(wk) && !keep.has(wk)) delete snapCache[k] }
 }
 const snaps = {}
+const positionDebt = new WeakMap()
 // Kept as they are read too, every half minute: a run stopped while reading an added address's history
 // (src/update.mjs) loses little of it, and the next one carries on.
 let snapSaved = Date.now()
@@ -446,8 +447,8 @@ try {
       const left = gaugesAt(ledger[w.key].positions, b).filter((g) => !positions.some((p) => p.gauges.includes(g)))
       const key = [SNAP_VERSION, tokensKey, ...positions.map((p) => `${p.npm}:${p.tokenId}:${p.gauges.join('+')}`).sort(), ...(left.length ? [`deferred:${left.join('+')}`] : [])].join(',')
       const cached = snapCache[`${w.key}:${b}`]
-      if (cached && cached.posKey === key) { snaps[w.key][b] = reviveSnap(structuredClone(cached.snap)); return }
-      const s = await snapshot(w, positions, b, left)
+      if (b !== head && cached && cached.posKey === key) { snaps[w.key][b] = reviveSnap(structuredClone(cached.snap)); return }
+      const s = await snapshot(w, positions, b, left, CHAINS.base, positionDebt)
       snaps[w.key][b] = s
       if (b !== head) { snapCache[`${w.key}:${b}`] = { posKey: key, snap: JSON.parse(JSON.stringify(s, (k, x) => (typeof x === 'bigint' ? x.toString() : x))) }; snapKeep() }
     })
@@ -463,8 +464,8 @@ try {
         const left = gaugesAt(all, b).filter((g) => !positions.some((p) => p.gauges.includes(g)))
         const key = [SNAP_VERSION, c.key, cKey, ...(c.nativeToken ? ['native-raw'] : []), ...positions.map((p) => `${p.npm}:${p.tokenId}:${p.gauges.join('+')}`).sort(), ...(left.length ? [`deferred:${left.join('+')}`] : [])].join(',')
         const cached = snapCache[`${c.key}:${w.key}:${b}`]
-        if (cached && cached.posKey === key) { x.snaps[w.key][b] = reviveSnap(structuredClone(cached.snap)); return }
-        const s = await snapshot(w, positions, b, left, c)
+        if (b !== x.through && cached && cached.posKey === key) { x.snaps[w.key][b] = reviveSnap(structuredClone(cached.snap)); return }
+        const s = await snapshot(w, positions, b, left, c, positionDebt)
         x.snaps[w.key][b] = s
         if (b !== x.through) { snapCache[`${c.key}:${w.key}:${b}`] = { posKey: key, snap: JSON.parse(JSON.stringify(s, (k, v) => (typeof v === 'bigint' ? v.toString() : v))) }; snapKeep() }
       })
@@ -491,7 +492,7 @@ for (const chain of Object.values(CHAINS)) {
   const through = chain.key === 'base' ? head : ext[chain.key].through
   const snapshots = chain.key === 'base' ? snaps : ext[chain.key].snaps
   const evidence = {
-    through, closing: new Map(BASE_READY.map((w) => [w.address, snapshots[w.key][through]])),
+    through, positionDebt, snapshots: new Map(BASE_READY.map((w) => [w.address, snapshots[w.key]])),
     client: clientOf(chain), read: readCollect, owedAt: owedBooks[chain.key].owedAt,
     logRequest: (filter, ms, fallback) => rawRpc((fallback && urls[1]) || urls[0], 'eth_getLogs', [filter], ms),
   }
@@ -503,7 +504,11 @@ for (const chain of Object.values(CHAINS)) {
 function mergeSnap(s, o, chainKey) {
   const out = { ...s, balances: { ...s.balances }, positions: [...s.positions], deferred: s.deferred + o.deferred, parts: { ...(s.parts ?? { base: s }), [chainKey]: o } }
   for (const [a, raw] of Object.entries(o.balances)) out.balances[a] = (out.balances[a] ?? 0n) + raw
-  for (const p of o.positions) out.positions.push({ ...p, chain: chainKey, chainBlock: o.block })
+  for (const p of o.positions) {
+    const holding = { ...p, chain: chainKey, chainBlock: o.block }
+    if (positionDebt.has(p)) positionDebt.set(holding, positionDebt.get(p))
+    out.positions.push(holding)
+  }
   return out
 }
 for (const x of Object.values(ext)) for (const w of WALLETS) for (const [b, cb] of x.at) snaps[w.key][b] = mergeSnap(snaps[w.key][b], x.snaps[w.key][cb], x.chain.key)
@@ -596,14 +601,18 @@ const pNowCurve = prices[head]
 
 // A snapshot's static collect pays principal still owed first; only the rest is fees. `key` is the wallet
 // whose snapshot it is.
+function principalIn(x, key, block) {
+  const owed = owedPrincipal(owedOf(x.chain ?? 'base', key), x.npm, x.tokenId, x.chainBlock ?? block)
+  return reconcileClaimable(x, [owed.owed0, owed.owed1], x.staked ? undefined : positionDebt.get(x))
+}
+
 function valueSnapshot(s, p, key) {
   let wallet = 0, lp = 0, fees = 0, owedUsd = 0, lpEth = 0
   const tokens = {}, feeTok = {}
   for (const [asset, raw] of Object.entries(s.balances)) wallet += valueOf(asset, raw, p)
   for (const [asset, raw] of s.escrow ?? []) wallet += valueOf(asset, raw, p)
   for (const x of s.positions) {
-    const owed = owedPrincipal(owedOf(x.chain ?? 'base', key), x.npm, x.tokenId, x.chainBlock ?? s.block)
-    const o0 = owed.owed0 < x.fees0 ? owed.owed0 : x.fees0, o1 = owed.owed1 < x.fees1 ? owed.owed1 : x.fees1
+    const [o0, o1] = principalIn(x, key, s.block)
     const a0 = x.amount0 + o0, a1 = x.amount1 + o1, f0 = x.fees0 - o0, f1 = x.fees1 - o1
     lp += valueOf(x.token0, a0, p) + valueOf(x.token1, a1, p)
     fees += valueOf(x.token0, f0, p) + valueOf(x.token1, f1, p)
@@ -1432,8 +1441,7 @@ for (const w of WALLETS) {
   const s = snaps[w.key][head]
   for (const x of s.positions) {
     const d0 = decOf(x.token0), d1 = decOf(x.token1), c = curveOf(x), ch = chainOf(x.chain)
-    const owed = owedPrincipal(owedOf(ch.key, w.key), x.npm, x.tokenId, x.chainBlock ?? head)
-    const o0 = owed.owed0 < x.fees0 ? owed.owed0 : x.fees0, o1 = owed.owed1 < x.fees1 ? owed.owed1 : x.fees1
+    const [o0, o1] = principalIn(x, w.key, head)
     const a0 = x.amount0 + o0, a1 = x.amount1 + o1
     const pending = units(x.pending, 18)
     positions.push({

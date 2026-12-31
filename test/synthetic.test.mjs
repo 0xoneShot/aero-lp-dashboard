@@ -63,9 +63,19 @@ test('direct collect needs matching ownership, ticks, token amounts, order and a
     const chain = { ...CHAINS.base, scanFromBlock: 98 }
     const evidence = {
       through: 102, owedAt: ledger.owedAt, read: (fn) => fn(),
-      closing: new Map([[wallet, { positions: [{ npm: NPM, tokenId: '1', liquidity: prior.length ? 8n : 10n }] }]]),
-      client: { readContract: ({ functionName, blockNumber }) => functionName === 'ownerOf' ? actual :
-        [0n, ZERO, WETH, USDC, 100, 100, 200, prior.length ? 8n : 10n, 0n, 0n, 0n, prior.length && blockNumber === 100n ? 5n : 0n] },
+      positionDebt: { get: () => [0n, 0n] },
+      snapshots: new Map([[wallet, { 102: { block: 102, positions: [{ npm: NPM, tokenId: '1', ...pair, liquidity: prior.length ? 8n : 10n,
+        tickSpacing: 100, tick: 0, sqrtP: 2n ** 96n, inRange: false, amount0: 0n, amount1: 0n, fees0: 0n, fees1: 0n,
+        staked: false, gauge: null, pending: 0n }] } }]]),
+      client: {
+        simulateContract: () => ({ result: [0n, 0n] }),
+        readContract: ({ functionName, blockNumber }) => {
+          if (functionName === 'ownerOf') return actual
+          if (functionName === 'getPool') return POOL
+          if (functionName === 'slot0') return [2n ** 96n, 0]
+          return [0n, ZERO, WETH, USDC, 100, 100, 200, prior.length ? 8n : 10n, 0n, 0n, 0n, prior.length && blockNumber === 100n ? 5n : 0n]
+        },
+      },
       logRequest: (filter) => history.flatMap((r) => r.logs.filter((l) => l.address === NPM &&
         filter.topics.every((s, i) => !s || [s].flat().includes(l.topics[i]))).map((l) => ({
         ...l, transactionHash: r.hash, blockNumber: num(r.block), blockHash: num(r.block + 1), transactionIndex: num(0), logIndex: num(l.logIndex), removed: false,
@@ -114,6 +124,31 @@ test('direct collect needs matching ownership, ticks, token amounts, order and a
     [...payout, transfer(USDC, WA, EOA, 1)], [...payout, burn, decrease(1, 2, 0, 5)],
     [burn, decrease(1, 2, 0, 6), ...payout], [decrease(1, 2, 0, 5), ...payout],
   ]) await assert.rejects(check(logs), /unverified direct collect/)
+})
+
+test('manager payments need evidence even when no position topic survives', async () => {
+  const movement = transfer(USDC, POOL, WB, 107)
+  const receipt = { status: 'success', from: WA, to: NPM, logs: [movement] }
+  const check = (changes) => linkDirectCollects({
+    chain: CHAINS.base, wallets: WALLETS, receipts: { tx: { ...receipt, ...changes } }, ledger: {},
+    evidence: { snapshots: new Map([[WA, { 101: { positions: [{ pool: POOL }] } }]]) },
+  })
+  for (const selector of ['0xfc6f7865', '0xac9650d8', '0x12345678']) {
+    for (const from of [WA, WB, EOA]) await assert.rejects(check({ selector, from }), /unverified direct collect/)
+    await check({ to: USDC, from: EOA, selector, logs: [transfer(USDC, EOA, WB, 107)] })
+  }
+  await assert.rejects(check({ to: EOA, logs: [movement, collect(1, WB, 0, 107)] }), /unverified direct collect/)
+  await assert.rejects(check({ to: EOA, logs: [movement] }), /unverified direct collect/)
+  await assert.rejects(check({ from: WB, to: POOL, selector: '0x4f1eb3d8' }), /unverified direct collect/)
+  await check({ from: WB, to: POOL, selector: '0x12345678' })
+  const spoof = { address: FAKE, topics: [TOPIC.PoolCollect, pad(NPM), num(100), num(200)], data: words(WB, 0, 107) }
+  await check({ from: EOA, to: FAKE, selector: '0x4f1eb3d8', logs: [spoof, transfer(FAKE, FAKE, WB, 107)] })
+  await assert.rejects(check({ from: EOA, to: FAKE, logs: [{ ...spoof, address: POOL }] }), /unverified direct collect/)
+  await assert.rejects(check({ from: EOA, to: FAKE, logs: [spoof, transfer(USDC, FAKE, WB, 107)] }), /unverified direct collect/)
+  await assert.rejects(check({ selector: '0xfc6f7865', logs: [] }), /unverified direct collect/)
+  for (const logs of [[nft(WA, WB, 1)], [transfer(USDC, WA, POOL, 107)], [transfer(USDC, WA, WA, 1)], [transfer(USDC, POOL, WB, 0)]]) {
+    await check({ selector: '0xac9650d8', logs })
+  }
 })
 
 test('principal removed in one transaction and collected in a later one is not a fee', () => {

@@ -5,7 +5,9 @@ import { collectHistory, collectReadBudget } from '../lib/collect-history.mjs'
 
 const hex = (...values) => '0x' + values.map((v) => BigInt(v).toString(16).padStart(64, '0')).join('')
 const [npm, owner, recipient, token0, token1] = ['1', '2', '3', '4', '5'].map((x) => '0x' + x.repeat(40))
-const pair = { token0, token1, tickLower: -100, tickUpper: 100 }
+const pair = { token0, token1, tickLower: -100, tickUpper: 100, pool: '0x' + '8'.repeat(40) }
+const factory = '0x' + '9'.repeat(40)
+const unit = 2n ** 96n
 const gauge = '0x' + '6'.repeat(40), implementation = '0x' + '7'.repeat(40)
 const movement = (from, to) => ({ address: npm, topics: [TOPIC.Transfer, hex(from), hex(to), hex(9)], data: '0x' })
 const change = (topic, ...values) => ({ address: npm, topics: [topic, hex(9)], data: hex(...values) })
@@ -36,11 +38,13 @@ function fixture({ sameBlock = false, burned = false, mixed = false, through = 1
   const event = { fees: [{ ...target, amount0: 0n, amount1: 7n }], owed: [{ ...target, amount0: 0n, amount1: -100n }] }
   const rows = history.map((r) => ({ block: r.block, owed0: 0n, owed1: r === decrease ? 100n : 0n }))
   const source = {
-    chain: { scanFromBlock: 99, gaugeImpls: { [implementation]: true } }, through, receipts: Object.fromEntries(history.map((r) => [r.hash, r])),
+    chain: { scanFromBlock: 99, gaugeImpls: { [implementation]: true }, npms: { [npm]: { factory } } },
+    through, receipts: Object.fromEntries(history.map((r) => [r.hash, r])),
     read: collectReadBudget(), owedAt: new Map([[npm + ':9', rows]]),
-    closing: new Map([[owner, { positions: burned || exit === 'transfer' ? [] : [
-      { ...target, liquidity: 40n, ...(exit === 'stake' ? { staked: true, gauge } : {}) },
-    ] }], [recipient, { positions: [] }]]),
+    closing: new Map([[owner, { block: through, positions: burned || exit === 'transfer' ? [] : [
+      { ...target, ...pair, tickSpacing: 100, tick: 0, sqrtP: unit, inRange: true, liquidity: 40n, amount0: 0n, amount1: 0n,
+        pending: exit === 'stake' ? 5n : 0n, staked: exit === 'stake', gauge: exit === 'stake' ? gauge : null, fees0: 0n, fees1: 0n },
+    ] }], [recipient, { block: through, positions: [] }]]),
     logRequest(filter) {
       const from = Number(filter.fromBlock), to = Number(filter.toBlock)
       requests.push([from, to])
@@ -49,11 +53,27 @@ function fixture({ sameBlock = false, burned = false, mixed = false, through = 1
         filter.topics.every((v, i) => !v || [v].flat().includes(l.topics[i])))
     },
     client: {
+      simulateContract({ functionName, account, blockNumber: block, args }) {
+        assert.equal(functionName, 'collect')
+        assert.equal(account, owner)
+        assert.equal(args[0].tokenId, 9n)
+        assert.equal(block, BigInt(through))
+        states.push([block, functionName])
+        return { result: [0n, 0n] }
+      },
       getCode: () => exit === 'stake' ? '0x363d3d373d3d3d363d73' + implementation.slice(2) + '0'.repeat(30) : undefined,
       readContract({ blockNumber: block, functionName, address, args }) {
         states.push([block, functionName])
         assert.ok(!burned || block < 105n)
         if (functionName === 'ownerOf') return exit && block >= 105n ? gauge : owner
+        if (functionName === 'getPool') {
+          assert.equal(address, factory)
+          assert.deepEqual(args, [token0, token1, 100])
+          return pair.pool
+        }
+        if (functionName === 'slot0') { assert.equal(address, pair.pool); return [unit, 0] }
+        if (functionName === 'earned') return 7n
+        if (functionName === 'deferredEmissions') return 2n
         if (functionName === 'stakedContains') return address === gauge && args[0] === owner && args[1] === 9n && block === BigInt(through)
         const held = block < decrease.block ? 50n : 40n
         const owed = block >= decrease.block && block < receipt.block ? 103n : 0n // includes 3 accrued fees
@@ -61,6 +81,8 @@ function fixture({ sameBlock = false, burned = false, mixed = false, through = 1
       },
     },
   }
+  source.snapshots = new Map([...source.closing].map(([address, s]) => [address, { [through]: s }]))
+  source.positionDebt = new WeakMap(source.closing.get(owner).positions.map((x) => [x, [0n, 0n]]))
   const verify = collectHistory(source)
   const run = () => verify({ receipt, tokenId: '9', owner, event, pair })
   return { run, source, event, archive, rows, requests, states }
@@ -72,7 +94,8 @@ test('use chain-local transaction order and validate both endpoints and the cuto
     await run()
     await run()
     assert.deepEqual(requests, [[100, 110], [100, 110]])
-    assert.deepEqual(states, [101n, 102n, 110n].flatMap((n) => [[n, 'ownerOf'], [n, 'positions']]))
+    assert.deepEqual(states, [...[101n, 102n, 110n].flatMap((n) => [[n, 'ownerOf'], [n, 'positions']]),
+      [110n, 'getPool'], [110n, 'slot0'], [110n, 'collect']])
   }
   // A round trip in the settlement block is invisible at both endpoints.
   await assert.rejects(fixture({ mixed: true }).run(), proofError)
@@ -97,7 +120,7 @@ test('identity, ordering, owed principal, fees and closing holdings are independ
         return result
       }
     },
-    (f) => { f.source.closing.set(recipient, f.source.closing.get(owner)) },
+    (f) => { f.source.snapshots.set(recipient, f.source.snapshots.get(owner)) },
     (f) => { f.source.closing.get(owner).positions = [] },
     (f) => { f.source.client.readContract = () => { throw new Error('synthetic private provider response') } },
     (f) => { f.source.logRequest = () => { throw new Error('synthetic private provider response') } },
@@ -117,6 +140,36 @@ test('only a matched terminal burn after clearing principal and liquidity ends o
   bad.archive.at(-3).data = hex(39, 0, 400)
   bad.source.receipts[hex(1050)].logs[0].data = hex(39, 0, 400)
   await assert.rejects(bad.run(), proofError)
+})
+
+test('the valued snapshot must agree with independent manager, pool and collect reads at the cutoff', async () => {
+  for (const [field, value] of Object.entries({
+    token0: token1, token1: token0, pool: gauge, tickSpacing: 10, tickLower: -200, tickUpper: 200,
+    sqrtP: unit + 1n, tick: 1, liquidity: 39n, amount0: 1n, amount1: 1n, inRange: false, pending: 1n, fees0: 1n, fees1: 1n,
+  })) {
+    const f = fixture()
+    f.source.closing.get(owner).positions[0][field] = value
+    await assert.rejects(f.run(), proofError, field)
+  }
+  const stale = fixture()
+  stale.source.closing.get(owner).block--
+  await assert.rejects(stale.run(), proofError)
+  const debt = fixture()
+  debt.source.positionDebt.set(debt.source.closing.get(owner).positions[0], [0n, 1n])
+  await assert.rejects(debt.run(), proofError)
+  const moved = fixture({ exit: 'stake' })
+  moved.source.closing.get(owner).positions[0].pending = 7n
+  await assert.rejects(moved.run(), proofError)
+})
+
+test('a prior day retains its own principal, liquidity and range until collection', async () => {
+  for (const change of [{}, { fees1: 99n }, { tickUpper: 200 }, { liquidity: 50n }]) {
+    const f = fixture()
+    const position = { ...f.source.closing.get(owner).positions[0], fees1: 107n, ...change }
+    f.source.snapshots.get(owner)[101] = { block: 101, positions: [position] }
+    if (Object.keys(change).length) await assert.rejects(f.run(), proofError)
+    else await f.run()
+  }
 })
 
 test('a later stake must be valued exactly once for the verified beneficiary, unlike an external transfer', async () => {

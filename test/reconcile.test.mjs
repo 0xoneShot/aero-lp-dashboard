@@ -1,6 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { reconcileBalances, reconcileEvent, ReconciliationError } from '../lib/reconcile.mjs'
+import { reconcileBalances, reconcileEvent, reconcileClaimable, ReconciliationError } from '../lib/reconcile.mjs'
+
+test('claimable amounts cover all principal and booked fees separately in each token', () => {
+  const position = { fees0: 107n, fees1: 4n, staked: false }
+  const principal = [93n, 3n]
+  assert.deepEqual(reconcileClaimable(position, principal, [100n, 4n]), principal)
+  for (const booked of [[92n, 4n], [96n, 5n], [108n, 3n], [100n, 2n], [undefined, 4n]]) {
+    assert.throws(() => reconcileClaimable(position, principal, booked), ReconciliationError)
+  }
+  assert.throws(() => reconcileClaimable({ ...position, fees0: 92n }, principal), ReconciliationError)
+  const staked = { fees0: 0n, fees1: 0n, staked: true, pending: 1000n }
+  assert.throws(() => reconcileClaimable(staked, principal), ReconciliationError)
+  assert.deepEqual(reconcileClaimable(staked, [0n, 0n]), [0n, 0n])
+})
 
 const wallet = { key: 'a', address: 'owner' }
 const base = { key: 'base', scanFromBlock: 100, tokens: { usd: {}, weth: {} }, npms: {}, strategy: {} }

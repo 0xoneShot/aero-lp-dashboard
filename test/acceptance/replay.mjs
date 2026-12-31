@@ -85,7 +85,7 @@ export function replay(t, scenario = 'normal') {
       const hourlyPass = run([here('src/update.mjs')], { ...vars, GITHUB_ACTIONS: 'true' })
       assert.equal(hourlyPass.status, 1)
       assert.match(hourlyPass.stderr, /Accounting unavailable: transfer reconciliation failed/)
-      assert.doesNotMatch(hourlyPass.stderr, /wallet balance does not match|ambiguous payment|one-sided internal|unverified direct collect|position history/)
+      assert.doesNotMatch(hourlyPass.stderr, /wallet balance does not match|ambiguous payment|one-sided internal|unverified direct collect|position history|position valuation/)
       assert.match(json('data/cache/last-error.json').text, reason)
       assert.deepEqual(out(), previous)
       const kept = cache()

@@ -66,7 +66,7 @@ test('direct collect: only the LP owner earns the fee when the pool pays another
   assert.ok(run.hit('safe-receipt'))
 })
 
-for (const [kind, lp, invested, received] of [['fees', 500, 993.01, 7], ['split', 400, 893.01, 107]]) {
+for (const [kind, lp, invested, received] of [['fees', 500, 993.01, 7], ['split', 400, 893.01, 107], ['partial', 493, 993.01, 7]]) {
   test('direct collect ' + kind + ': verify fees and principal on fresh and hourly reads', (t) => {
     const scenario = 'direct-collect-' + kind
     const { run } = rows(t, scenario)
@@ -77,28 +77,43 @@ for (const [kind, lp, invested, received] of [['fees', 500, 993.01, 7], ['split'
       for (const file of ['daily', 'summary']) {
         const data = Object.fromEntries(run.json('out/' + file + '.json').map((r) => [r.scope, r]))
         const figures = (r) => [r.invested_usd, r.value_usd, r.pnl_usd]
-        assert.deepEqual(figures(data.a), [invested, 500 + lp, 6.99])
+        const outstandingFees = kind === 'partial' ? 7 : 0
+        assert.deepEqual(figures(data.a), [invested, 500 + lp + outstandingFees, 6.99])
         assert.deepEqual(figures(data.b), [2500 + received, 2500 + received, 0])
         assert.deepEqual(figures(data.total), [3500.01, 3507, 6.99])
         assert.equal(data.a.lp_usd, lp)
         if (file === 'daily') assert.deepEqual([data.a.earn_fee_usd, data.a.lp_price_day_usd], [7, 0])
-        else assert.equal(data.a.earn_total_usd, 7)
+        else assert.deepEqual([data.a.earn_total_usd, data.a.fees_unclaimed_usd], [7, outstandingFees])
       }
     }
   })
 }
 
-for (const fault of ['wrong-owner', 'missed-decrease']) {
+for (const fault of ['wrong-owner', 'missed-decrease', 'truncated', 'short', 'short-fees', 'falling-debt', 'conflict']) {
   test('direct collect ' + fault + ': refuse both passes and keep every previous report', (t) => {
     const { run } = rows(t, 'normal')
     const scenario = 'direct-collect-' + fault
-    run.rejectNext(scenario, { hourly: true, reason: /unverified position history/ })
+    run.rejectNext(scenario, { hourly: true, reason: fault === 'truncated' ? /unverified direct collect/ : /unverified position history/ })
     for (const mode of ['fresh', 'safe']) {
-      assert.ok(run.hit(mode + '-' + scenario + '-transfers') && run.hit(mode + '-' + scenario + '-positions'))
+      assert.ok(run.hit(mode + '-receipt'))
+      if (fault === 'conflict') assert.ok(run.hit(mode + '-conflict'))
+      if (fault !== 'truncated') assert.ok(run.hit(mode + '-' + scenario + '-transfers') && run.hit(mode + '-' + scenario + '-positions'))
     }
     amounts(run.json('out/summary.json').find((r) => r.scope === 'total'), 3500, 3507)
   })
 }
+
+test('an unrelated external payment of the same 107 to B is capital on both passes', (t) => {
+  const { run } = rows(t, 'external-incoming')
+  for (const mode of ['fresh', 'safe']) {
+    if (mode === 'safe') run.hourly()
+    const summary = Object.fromEntries(run.json('out/summary.json').map((r) => [r.scope, r]))
+    amounts(summary.total, 3607, 3614)
+    assert.deepEqual([summary.b.invested_usd, summary.b.value_usd, summary.b.pnl_usd], [2607, 2607, 0])
+    const payments = run.json('out/flows.json').filter((f) => f.block === 56036502)
+    assert.deepEqual(payments.map((f) => [f.scope, f.kind, f.amount, f.asset]), [['b', 'transfer', 107, 'USDC']])
+  }
+})
 
 test('a dropped deposit cannot replace the last good output or advance the hourly scan', (t) => {
   const good = rows(t, 'normal')
@@ -243,7 +258,10 @@ for (const settled of [false, true]) {
 
 for (const [scenario, reason] of Object.entries({
   'omit-deposit': 'wallet balance', 'omit-withdraw': 'wallet balance', 'omit-op': 'wallet balance',
-  'offset-days': 'wallet balance', partial: 'incomplete wallet scan', 'mixed-lp': 'one-sided internal',
+  'offset-days': 'wallet balance', partial: 'incomplete wallet scan',
+  // A direct manager call now fails before per-event reconciliation.
+  // The same payment through a router must still fail at the original gate.
+  'mixed-lp': 'unverified direct collect', 'mixed-lp-router': 'one-sided internal',
   'mixed-swap': 'ambiguous payment', 'routed-swap': 'ambiguous payment', 'mixed-dust': 'ambiguous payment',
   'direct-collect-extra': 'unverified direct collect',
   'direct-collect-no-decrease': 'unverified direct collect', 'direct-collect-no-manager': 'unverified direct collect',
