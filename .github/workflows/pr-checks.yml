@@ -1,0 +1,75 @@
+name: Offline PR checks
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  preflight:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-22.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /AGENTS.md
+            /CLAUDE.md
+            /docs/engineering-workflow.md
+            /docs/verification.md
+            /package.json
+            /package-lock.json
+            /.github/workflows/
+            /lib/
+            /test/
+            /scripts/
+            /src/
+            /dashboard/
+            /site/
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - name: Install locked packages without scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -e .npmrc
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'))
+          for (const [path, pkg] of Object.entries(lock.packages)) {
+            if (!path) continue
+            if (pkg.link || new URL(pkg.resolved).origin !== 'https://registry.npmjs.org' ||
+                !/^sha512-/.test(pkg.integrity)) throw Error('Review lockfile source')
+          }
+          JS
+          env -i HOME="$(mktemp -d)" PATH="$PATH" npm ci --ignore-scripts --no-audit --no-fund --no-update-notifier
+      - name: Run isolated checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          env -i HOME="$(mktemp -d)" PATH="$PATH" LANG=C.UTF-8 CI=1 NEXT_TELEMETRY_DISABLED=1 npm_config_offline=true \
+            unshare --user --map-root-user --net bash -euo pipefail <<'CHECK'
+          ip link set lo up
+          printf '%s  %s\n' 5c4f542783d1d57bb09b0bea86475def3f59444c44e12b11cd7503eaef27c32c docs/engineering-workflow.md | sha256sum -c -
+          grep -Fq '(docs/engineering-workflow.md)' AGENTS.md
+          grep -Fxq '@AGENTS.md' CLAUDE.md
+          test -s docs/verification.md
+          test ! -e config && test ! -e data
+          node --test --test-reporter=tap test/acceptance/branches.test.mjs test/workflows.test.mjs \
+            test/reconcile.test.mjs test/collect-history.test.mjs test/synthetic.test.mjs test/page.test.mjs > "$HOME/results"
+          grep -E '^# (pass|fail|skipped) ' "$HOME/results"
+          grep -Eq '^# pass [1-9][0-9]*$' "$HOME/results"
+          grep -Fxq '# skipped 0' "$HOME/results"
+          CHECK

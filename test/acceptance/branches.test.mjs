@@ -26,6 +26,7 @@ function triggers(text) {
 
 test('only main can trigger refresh by push, quick and tick require dispatch', () => {
   const expected = {
+    'pr-checks.yml': ['  pull_request:', '    branches: [main]', '    types: [opened, synchronize, reopened, ready_for_review]'],
     'quick.yml': [dispatch],
     'refresh.yml': ['  schedule:', '  push:', '    branches: [main]', dispatch],
     'tick.yml': [dispatch],
@@ -36,4 +37,12 @@ test('only main can trigger refresh by push, quick and tick require dispatch', (
     const text = fs.readFileSync(new URL(name, dir), 'utf8')
     assert.deepEqual(triggers(text), expected[name], name)
   }
+})
+
+test('PR checks are read-only and stay separate from refresh and publishing', () => {
+  const text = fs.readFileSync(new URL('pr-checks.yml', dir), 'utf8')
+  assert.match(text, /^permissions:\n  contents: read\n\n/m)
+  assert.match(text, /persist-credentials: false/)
+  assert.match(text, /unshare --user --map-root-user --net /)
+  assert.doesNotMatch(text, /secrets\b|write\b|environment:|cache@|workflow_dispatch|pull_request_target|\bgh\s|npm (?:run update|test)|src\/update\.mjs|deploy|publish|actions\/upload/i)
 })
