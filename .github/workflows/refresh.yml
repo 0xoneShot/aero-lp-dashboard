@@ -130,6 +130,7 @@ jobs:
         timeout-minutes: 40
         env:
           AERO_PAD_SECONDS: 75
+          AERO_COLLECT_DIAGNOSTIC: ${{ vars.AERO_COLLECT_DIAGNOSTIC }}
         run: npm run update > "$RUNNER_TEMP/update.log" 2>&1
       - name: What the hourly pass said
         if: ${{ !cancelled() && env.FULL == 'true' && steps.update.outcome != 'skipped' }}

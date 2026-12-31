@@ -17,7 +17,7 @@ const config = {
   chains: Object.fromEntries(['eth', 'op', 'arc'].map((k) => [k, { startTs: 1798819200, scanFromBlock: 1000 }])),
 }
 
-export function replay(t, scenario = 'normal') {
+export function replay(t, scenario = 'normal', workflow = {}) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'aero-replay-'))
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }))
   const file = (name) => path.join(cwd, name)
@@ -29,7 +29,7 @@ export function replay(t, scenario = 'normal') {
     options.chains.op = { scanFromBlock: 500, startTs: 1798818200 }
   }
   if (scenario === 'quiet') options.scanFromBlock += 10
-  const env = { AERO_CONFIG: JSON.stringify(options), TMPDIR: cwd }
+  const env = { ...workflow, AERO_CONFIG: JSON.stringify(options), TMPDIR: cwd }
   const chain = new URL('./chain.mjs', import.meta.url)
   const offline = { ...env, SCENARIO: scenario, NODE_OPTIONS: '--import=' + chain.href }
   function run(args, vars) {
