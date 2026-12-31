@@ -230,3 +230,77 @@ test('a shared deadline caps individual log timeouts and stops new reads', async
   await assert.rejects(read(() => { started = true }), proofError)
   assert.equal(started, false)
 })
+
+test('both indexes cover every block after a range refusal and a failed backup', async () => {
+  const f = fixture({ through: 500_100 })
+  const normal = f.source.logRequest, attempts = [], covered = [[], []]
+  f.source.logRequest = (filter, ms, fallback) => {
+    const a = Number(filter.fromBlock), b = Number(filter.toBlock)
+    attempts.push([a, b, fallback])
+    if (b - a >= 10_000 || fallback) throw Error('range or provider unavailable')
+    const list = covered[filter.topics[0] === TOPIC.Transfer ? 0 : 1]
+    list.push([a, b])
+    return normal(filter)
+  }
+  await f.run()
+  assert.deepEqual(attempts.slice(0, 3), [[100, 50_099, false], [100, 10_099, true], [100, 10_099, false]])
+  assert.equal(attempts.length, 104)
+  for (const list of covered) {
+    let next = 100
+    for (const [from, to] of list) {
+      assert.equal(from, next)
+      assert.ok(to >= from && to - from < 10_000)
+      next = to + 1
+    }
+    assert.equal(next, 500_101)
+  }
+})
+
+test('failure in the middle retries only the uncovered window, including its boundaries', async () => {
+  const f = fixture({ through: 2100 })
+  const normal = f.source.logRequest, tries = []
+  f.source.logRequest = (filter, ms, fallback) => {
+    const from = Number(filter.fromBlock), to = Number(filter.toBlock)
+    tries.push([from, to, fallback])
+    if (to - from >= 1000 || (from === 1100 && fallback)) throw Error('unavailable')
+    return normal(filter)
+  }
+  await f.run()
+  assert.deepEqual(tries, [[100, 2100, false], [100, 1099, true], [1100, 2099, true], [1100, 2099, false],
+    [2100, 2100, false], [100, 1099, false], [1100, 2099, false], [2100, 2100, false]])
+})
+
+test('do not shop for another response on malformed, missing, extra or contradictory evidence', async () => {
+  for (const bad of [null, [], 'invalid', { truncated: true }, 'removed', 'duplicate', 'foreign']) {
+    const f = fixture()
+    const normal = f.source.logRequest
+    let transfers = 0
+    f.source.logRequest = filter => {
+      const logs = normal(filter)
+      if (filter.topics[0] !== TOPIC.Transfer || ++transfers > 1) return logs
+      if (bad === 'removed') return [{ ...logs[0], removed: true }]
+      if (bad === 'duplicate') return [...logs, ...logs]
+      if (bad === 'foreign') return [{ ...logs[0], transactionHash: hex(999) }]
+      return bad
+    }
+    await assert.rejects(f.run(), proofError)
+    assert.equal(transfers, 1)
+  }
+})
+
+test('retry waits and repeated reads stay inside the original shared deadline and call limit', async t => {
+  let time = 0
+  t.mock.method(performance, 'now', () => time)
+  for (const exhaust of ['calls', 'time']) {
+    const f = fixture()
+    if (exhaust === 'calls') for (let i = 0; i < 255; ++i) await f.source.read(() => 1)
+    let issued = 0
+    f.source.logRequest = () => {
+      issued++
+      if (exhaust === 'time') time += 44_900
+      throw Error('unavailable')
+    }
+    await assert.rejects(f.run(), proofError)
+    assert.equal(issued, 1)
+  }
+})

@@ -32,3 +32,27 @@ test('a refund cannot cover missing custody, broken receipts or unrelated funds'
     run.rejectNext(prefix + '-' + fault, { hourly: true, reason: /unverified (direct collect|position history)/ })
   })
 })
+
+test('a recovered short history window still requires complete independent evidence', async t => {
+  const scenario = prefix + '-index-recovered'
+  const run = replay(t, scenario)
+  assert.ok(run.ok, 'fresh must recover the complete history')
+  for (const mode of ['fresh-', 'safe-']) {
+    if (mode === 'safe-') run.hourly()
+    for (const [n, endpoint] of [0, 1, 0].entries()) assert.ok(run.hit(mode + scenario + '-attempt-' + n + '-' + endpoint))
+    const row = run.json('out/daily.json').find(x => x.scope === 'a')
+    assert.equal(row.wallet_usd, 500)
+    assert.equal(row.invested_usd, 1192.73)
+    assert.equal(row.pnl_usd, 4.99)
+    assert.equal(row.earn_fee_usd, 0)
+  }
+  for (const suffix of ['down', 'gap']) await t.test(suffix, () => {
+    const fault = prefix + '-index-' + suffix
+    run.rejectNext(fault, { hourly: true, reason: /unverified position history/,
+      diagnostic: 'HISTORY lib/collect-history.mjs#collectHistory' })
+    for (const mode of ['fresh-', 'safe-']) {
+      assert.ok(run.hit(mode + fault + '-attempt-2-0'))
+      assert.ok(!run.hit(mode + fault + '-attempt-3-1'))
+    }
+  })
+})

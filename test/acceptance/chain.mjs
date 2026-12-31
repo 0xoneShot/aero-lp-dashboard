@@ -9,7 +9,8 @@ import { a, b } from './replay.mjs'
 assert.equal(process.cwd(), process.env.TMPDIR)
 assert.ok(process.env.AERO_CONFIG && process.env.SCENARIO)
 net.Socket.prototype.connect = () => process.exit(90)
-globalThis.fetch = async (_, init) => {
+let historyReads = 0
+globalThis.fetch = async (url, init) => {
   const { method, params: [filter] } = JSON.parse(init.body)
   assert.equal(method, 'eth_getLogs')
   if (scenario === 'gateway-error') {
@@ -29,6 +30,16 @@ globalThis.fetch = async (_, init) => {
     const type = filter.topics[3] === hex(1) ? 'transfers' : 'positions'
     assert.equal(filter.topics[type === 'transfers' ? 3 : 1], hex(1))
     hit((process.env.AERO_FRESH ? 'fresh-' : 'safe-') + scenario + '-' + type)
+    if (variant?.startsWith('batch-refund-index-') && type === 'transfers') {
+      const attempt = historyReads++
+      const endpoint = CHAINS.base.rpc.logs.indexOf(url)
+      hit((process.env.AERO_FRESH ? 'fresh-' : 'safe-') + scenario + '-attempt-' + attempt + '-' + endpoint)
+      // The original short interval fails on both configured gateways.
+      if (attempt < 2 || variant === 'batch-refund-index-down') {
+        return new Response('history-canary 7.21 USD\n::error::injected', { status: 502 })
+      }
+      if (variant === 'batch-refund-index-gap') return Response.json({ jsonrpc: '2.0', id: 1, result: [] })
+    }
   }
   if (filter.address === npm && variant === 'batch-refund-history') return Response.json({ id: 1, jsonrpc: '2.0', result: [] })
   const result = archive.filter((r) => from <= r.block && r.block <= through).flatMap((r) =>

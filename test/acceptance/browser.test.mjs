@@ -43,6 +43,8 @@ async function localPage(t) {
 }
 
 for (const [good, fault, owner, receiver, total = '现值 $3,507，投入 $3,500', profit = '+$6.99', earn = '$7.00'] of [
+  ['route-batch-refund-index-recovered', 'route-batch-refund-index-gap', '现值 $1,198，投入 $1,193', '现值 $2,500，投入 $2,500',
+    '现值 $3,698，投入 $3,693', '+$4.99', '$5.00'],
   ['route-batch-refund', 'route-batch-refund-pool-gap', '现值 $1,198，投入 $1,193', '现值 $2,500，投入 $2,500',
     '现值 $3,698，投入 $3,693', '+$4.99', '$5.00'],
   ['route-batch', 'route-batch-stake', '现值 $900，投入 $893', '现值 $2,607，投入 $2,607'],
