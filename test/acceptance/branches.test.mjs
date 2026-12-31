@@ -26,6 +26,7 @@ function triggers(text) {
 
 test('only main can trigger refresh by push, quick and tick require dispatch', () => {
   const expected = {
+    'diagnose-52925747394.yml': ['  push:', '    branches: [dev-check-52925747394]'],
     'quick.yml': [dispatch],
     'refresh.yml': ['  schedule:', '  push:', '    branches: [main]', dispatch],
     'tick.yml': [dispatch],
