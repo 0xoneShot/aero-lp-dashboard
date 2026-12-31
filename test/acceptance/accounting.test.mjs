@@ -188,7 +188,7 @@ for (const settled of [false, true]) {
 for (const [scenario, reason] of Object.entries({
   'omit-deposit': 'wallet balance', 'omit-withdraw': 'wallet balance', 'omit-op': 'wallet balance',
   'offset-days': 'wallet balance', partial: 'incomplete wallet scan', 'mixed-lp': 'one-sided internal',
-  'mixed-swap': 'ambiguous payment', 'routed-swap': 'ambiguous payment',
+  'mixed-swap': 'ambiguous payment', 'routed-swap': 'ambiguous payment', 'mixed-dust': 'ambiguous payment',
 })) {
   test(scenario + ': incomplete or ambiguous evidence must not produce an accounting result', (t) => {
     const run = replay(t, scenario)
@@ -200,6 +200,36 @@ for (const [scenario, reason] of Object.entries({
     run.rejectedFor(reason)
   })
 }
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  test(signal + ' during invariant validation preserves every report and cache until successful retry', async (t) => {
+    const { run } = rows(t, 'normal')
+    await run.interruptNext(signal)
+  })
+}
+
+for (const payment of ['in', 'out']) for (const dust of ['in', 'out']) {
+  test('scan: third-party payment ' + payment + ', unconfigured token ' + dust + ' cannot excuse it', (t) => {
+    const { run } = rows(t, 'normal')
+    run.rejectNext('scan-' + payment + '-' + dust, { hourly: true, reason: /ambiguous payment alongside swap/ })
+    assert.ok(run.hit('logs') && run.hit('fresh-receipt') && run.hit('safe-receipt'))
+    amounts(run.json('out/summary.json').find((r) => r.scope === 'a'), 1000, 1007)
+  })
+}
+
+test('scan: split fills by the same pool still earn $7 less $0.01 gas', (t) => {
+  const { run, daily, summary } = rows(t, 'scan-split-in')
+  assert.ok(run.hit('logs') && run.hit('fresh-receipt'))
+  for (const r of [daily.a, summary.a]) assert.deepEqual([r.invested_usd, r.value_usd, r.pnl_usd], [3500.01, 3507, 6.99])
+  assert.equal(summary.a.to_check_count, 0)
+})
+
+test('a genuine split purchase of an unsupported token is internal and stays disclosed', (t) => {
+  const { daily, summary } = rows(t, 'unpriced-fill')
+  for (const r of [daily.a, summary.a]) assert.deepEqual([r.invested_usd, r.value_usd, r.pnl_usd], [1000, 882, -118])
+  assert.equal(summary.a.to_check_count, 0)
+  assert.deepEqual(summary.a.unpriced.map((u) => [u.symbol, u.held]), [['UNKNOWN', true]])
+})
 
 test('a payment to another tracked wallet cancels only in the combined view', (t) => {
   const { summary } = rows(t, 'between')

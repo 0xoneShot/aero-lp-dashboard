@@ -183,14 +183,7 @@ function caughtUp() {
 // The fresh pass, with the caches left as they were before it (lib/fresh.mjs). One that fails (and did not
 // run out of time) is tried once more from the same kept caches: a node a block behind the others, seconds
 // from the latest block, is the likeliest reason, and gone a moment later.
-function freshPass() {
-  // A scan recheck can fail after run.mjs has written its candidate files.
-  // Keep the last good dataset if the pass ends without a verified candidate.
-  const files = ['summary', 'daily', 'attribution', 'positions', 'holdings', 'events', 'flows'].map((name) => 'out/' + name + '.json')
-  return withCheckpoint(files, tryFresh, (error, code) => Boolean(error) || code !== 0)
-}
-
-async function tryFresh() {
+async function freshPass() {
   const dir = path.resolve('data/cache')
   // Every chain's scan as the hourly pass keeps it now: without one there is nothing to start from, and
   // another version's, or one whose first scan never finished, would be read anew by every fresh pass
@@ -199,23 +192,46 @@ async function tryFresh() {
   if (!kept) { log('no kept scan to start from yet: the fresh pass waits for the hourly one'); return 1 }
   const stop = Date.now() + Number(process.env.FRESH_MINUTES ?? 4) * 60_000
   for (let attempt = 1; ; attempt++) {
+    const { code, late } = await freshAttempt(dir, stop)
+    if (code === 0) { if (HUSH) log('the fresh pass went through'); return 0 }
+    // In the job one sentence for every failure: that one ran out of time shows in how long the step took.
+    // One exit code too (the job's log shows the step's): 1, not the child's own, which would say how it ended.
+    if (late || attempt === 2 || Date.now() > stop - 60_000) { log(`the fresh pass ${late && !HUSH ? 'ran out of time' : 'failed'}: nothing of it is published`); return 1 }
+    log('the fresh pass failed: once more')
+  }
+}
+
+// The checks read the scan, not out/. Keep the last good reports in place
+// until both the checks and cache restoration finish. Each retry starts empty.
+async function freshAttempt(dir, stop) {
+  fs.mkdirSync('out', { recursive: true })
+  const stage = fs.mkdtempSync(path.resolve('out/.fresh-'))
+  const discard = () => fs.rmSync(stage, { recursive: true, force: true })
+  // leaveAsFound exits directly on a signal after stopping the child.
+  process.once('exit', discard)
+  try {
     const { code, late } = await leaveAsFound(dir, async () => {
       // An added address in step with the others is read with them (or the pass fails, lib/scan.mjs), within
       // this many minutes of the pass's start (the limit counts from the end of the time for catching up,
       // which a fresh pass has none of); one the hourly pass left behind stays out: catching up is not this
       // pass's.
-      const run = await child({ AERO_FRESH: '1', CATCH_UP_MINUTES: '0', STEP_EXTRA_MINUTES: process.env.FRESH_STEP_MINUTES ?? '3' }, stop)
+      const run = await child({ AERO_FRESH: '1', AERO_FRESH_STAGE: path.basename(stage), CATCH_UP_MINUTES: '0', STEP_EXTRA_MINUTES: process.env.FRESH_STEP_MINUTES ?? '3' }, stop)
       if (run.code !== 0) return run
       // What it scanned, checked while it still stands (the job's own checks come after the caches are back,
       // and so see the hourly pass's scan): every transaction's ETH adds up, and each wallet's scan ends on
       // its balance on the chain, read again now.
       return child({}, stop, ['--test', FRESH_CHECK])
     }, { stop: stopChild })
-    if (code === 0) { if (HUSH) log('the fresh pass went through'); return 0 }
-    // In the job one sentence for every failure: that one ran out of time shows in how long the step took.
-    // One exit code too (the job's log shows the step's): 1, not the child's own, which would say how it ended.
-    if (late || attempt === 2 || Date.now() > stop - 60_000) { log(`the fresh pass ${late && !HUSH ? 'ran out of time' : 'failed'}: nothing of it is published`); return 1 }
-    log('the fresh pass failed: once more')
+    if (code === 0) {
+      const files = ['summary', 'daily', 'attribution', 'positions', 'holdings', 'events', 'flows'].map((name) => 'out/' + name + '.json')
+      await withCheckpoint(files, () => {
+        for (const file of files) fs.renameSync(path.join(stage, path.basename(file)), file)
+      }, (error) => Boolean(error))
+    }
+    return { code, late }
+  } finally {
+    process.off('exit', discard)
+    discard()
   }
 }
 

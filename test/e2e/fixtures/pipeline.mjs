@@ -7,10 +7,13 @@
 //   STUB=exit      ends the process itself, with a code of its own (7)
 //   STUB=unsettled waits for what never comes, with nothing left to do (Node ends such a process with 13)
 import fs from 'node:fs'
+import path from 'node:path'
+import { reportDirectory } from '../../../lib/fresh.mjs'
 
 const mode = process.env.STUB ?? 'ok'
 fs.mkdirSync('data/cache', { recursive: true })
-fs.mkdirSync('out', { recursive: true })
+const out = reportDirectory()
+fs.mkdirSync(out, { recursive: true })
 // What the pass leaves in the cache: a scan moved on, and a file that was not there.
 const scan = JSON.parse(fs.readFileSync('data/cache/scan.json', 'utf8'))
 fs.writeFileSync('data/cache/scan.json', JSON.stringify({ ...scan, scannedTo: (scan.scannedTo ?? 0) + 100 }))
@@ -24,5 +27,6 @@ if (mode === 'hang') { fs.writeFileSync('pid', String(process.pid)); console.log
 if (mode === 'exit') process.exit(7)
 if (mode === 'unsettled') await new Promise(() => {})
 if (mode === 'fail' || (mode === 'fail-once' && runs === 1)) throw new Error('stub: the pass failed at block 99999999 with 0xabcdef0123456789')
-fs.writeFileSync('out/summary.json', JSON.stringify([{ scope: 'total', run: runs, scanned: scan.scannedTo + 100 }]))
+fs.writeFileSync(path.join(out, 'summary.json'), JSON.stringify([{ scope: 'total', run: runs, scanned: scan.scannedTo + 100 }]))
+for (const name of ['daily', 'attribution', 'positions', 'holdings', 'events', 'flows']) fs.writeFileSync(path.join(out, name + '.json'), '[]')
 console.error('[stub] wrote out/')

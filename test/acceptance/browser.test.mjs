@@ -35,9 +35,12 @@ test('decrypt, change scope, lose a view, switch wallets mid-refresh and age a l
   // A credit 10 s beyond the displayed cutoff must not show as a $98 profit.
   const run = replay(t, 'late')
   assert.ok(run.hit('op-deposit'))
-  // The next refresh drops a transfer. Only the previous accepted output
-  // may reach the real encrypted site that Chromium opens below.
+  // Drop a transfer, then mix payments in both directions into swaps.
+  // Only the previous accepted output may reach the real encrypted site.
   run.rejectNext('omit-deposit')
+  run.rejectNext('scan-in-out')
+  run.rejectNext('scan-out-in', { hourly: true, reason: /ambiguous payment alongside swap/ })
+  assert.ok(run.hit('fresh-receipt') && run.hit('safe-receipt'))
   const recovered = replay(t, 'recovered')
   assert.ok(recovered.hit('retried'))
   const restored = recovered.build()

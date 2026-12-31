@@ -1,5 +1,5 @@
 // Preloaded only in replay.mjs's disposable processes, including the real scan checks.
-// Never forward a request. The only raw calls are log queries for quiet Ethereum blocks.
+// Never forward a request. Model log queries for quiet blocks and a synthetic Base swap.
 import fs from 'node:fs'
 import assert from 'node:assert/strict'
 import { ContractFunctionZeroDataError } from 'viem'
@@ -8,11 +8,17 @@ import { a, b } from './replay.mjs'
 assert.equal(process.cwd(), process.env.TMPDIR)
 assert.ok(process.env.AERO_CONFIG && process.env.SCENARIO)
 globalThis.fetch = async (_, init) => {
-  assert.equal(JSON.parse(init.body).method, 'eth_getLogs')
-  return Response.json({ id: 1, jsonrpc: '2.0', result: [] })
+  const { method, params: [filter] } = JSON.parse(init.body)
+  assert.equal(method, 'eth_getLogs')
+  const result = raw && Number(filter.fromBlock) <= trade.block && trade.block <= Number(filter.toBlock)
+    ? trade.logs.filter((l) => filter.topics.every((topic, i) => !topic || [topic].flat().includes(l.topics[i])))
+      .map((l) => ({ ...l, transactionHash: trade.hash, blockNumber: '0x' + trade.block.toString(16) }))
+    : []
+  if (result.length) hit('logs')
+  return Response.json({ id: 1, jsonrpc: '2.0', result })
 }
 
-const { CHAINS, WALLETS, USDC, WETH, AERO, ZERO, PRICE, BTC_FEED } = await import('../../lib/config.mjs')
+const { CHAINS, COMPARE_CHAINS, WALLETS, USDC, WETH, AERO, ZERO, PRICE, BTC_FEED } = await import('../../lib/config.mjs')
 const { clientOf } = await import('../../lib/rpc.mjs')
 const { TOPIC } = await import('../../lib/abi.mjs')
 const { VERSION } = await import('../../lib/scan.mjs')
@@ -38,7 +44,8 @@ const pool = '0x' + 'c'.repeat(40), sender = '0x' + 'd'.repeat(40)
 const npm = Object.keys(CHAINS.base.npms)[0]
 const gauge = '0x' + 'f'.repeat(40)
 const staked = scenario === 'accrued'
-const swaps = ['swap', 'mixed-swap', 'routed-swap'].includes(scenario)
+const raw = /^scan-(in|out|split)-(in|out)$/.exec(scenario)
+const swaps = raw || ['swap', 'mixed-swap', 'mixed-dust', 'routed-swap'].includes(scenario)
 const noTx = scenario === 'quiet' || scenario === 'empty'
 const token = (chain, symbol) => Object.keys(chain.tokens).find((k) => chain.tokens[k].symbol === symbol)
 const opUsd = token(CHAINS.op, 'USDC'), btc = token(CHAINS.base, 'cbBTC')
@@ -56,6 +63,17 @@ const tx = (block, from, to, logs) => ({
   gasCost: '0', eth: {}, logs: logs.map((l, logIndex) => ({ ...l, logIndex })),
 })
 
+// Leave the swap outside the saved scan. Discover it through nonce, logs and receipt.
+// Opening gas covers exactly one $0.01 fee. A split fill pays the same total as a single fill.
+const dust = '0x' + 'e1'.repeat(20)
+const gas = 4_000_000_000_000n
+const trade = raw && tx(base - 25, a, pool, [
+  send(WETH, a, pool, 10n ** 18n),
+  send(USDC, pool, a, raw[1] === 'split' ? 2300_000000 : 2500_000000),
+  raw[1] === 'out' ? send(USDC, a, sender, 200_000000) : send(USDC, raw[1] === 'split' ? pool : sender, a, 200_000000),
+  raw[2] === 'out' ? send(dust, a, pool, 1n) : send(dust, pool, a, 1n),
+])
+
 if (process.env.SEED) {
   fs.mkdirSync('data/cache', { recursive: true })
   if (scenario === 'unused' || scenario === 'priced') {
@@ -71,15 +89,19 @@ if (process.env.SEED) {
     if (c.key === 'base' && !noTx) {
       if (!['omit-deposit', 'mixed-lp'].includes(scenario)) txs.push(tx(base - 100, sender, USDC, [send(USDC, sender, a, 200_000000)]))
       if (scenario === 'withdraw') txs.push(tx(base - 25, a, USDC, [send(USDC, a, sender, 125_000000)]))
+      if (scenario === 'unpriced-fill') txs.push(tx(base - 25, a, pool, [
+        send(USDC, a, pool, 100_000000), send(USDC, a, pool, 25_000000), send(dust, pool, a, 3n),
+      ]))
       if (scenario === 'between') txs.push(tx(base - 25, a, USDC, [send(USDC, a, b, 125_000000)]))
       if (scenario === 'reward') txs.push(tx(base - 25, a, gauge, [
         { address: gauge, topics: [TOPIC.DeferredEmissionsClaimed, hex(a), hex(a)], data: hex(5n * 10n ** 18n) },
         send(AERO, ZERO, a, 5n * 10n ** 18n),
       ]))
-      if (swaps) txs.push(tx(base - 25, a, pool, [
+      if (swaps && !raw) txs.push(tx(base - 25, a, pool, [
         send(WETH, a, scenario === 'routed-swap' ? Object.keys(CHAINS.base.strategy)[0] : pool, 10n ** 18n),
         send(USDC, pool, a, 2500_000000),
         send(USDC, scenario === 'swap' ? pool : sender, a, 20_000000),
+        ...(scenario === 'mixed-dust' ? [send(dust, a, pool, 1n)] : []),
       ]))
       txs.push(tx(base - 50, a, npm, [
         ...(scenario === 'mixed-lp' ? [send(USDC, sender, a, 200_000000)] : []),
@@ -108,16 +130,19 @@ if (process.env.SEED) {
     }
     const wallets = {}
     for (const { key, address } of WALLETS) {
-      const eth = String(c.key === 'base' && address === b ? 10n ** 18n : 0n)
+      const eth = String(c.key !== 'base' ? 0n : address === b ? 10n ** 18n : raw ? gas : 0n)
       wallets[key] = { address, nonce: c.key === 'base' && address === a ? 1 : 0, eth, openingEth: eth, openingBlock: c.scanFromBlock }
     }
     if (scenario === 'partial' && c.key === 'op') wallets.a.behind = { cursor: c.scanFromBlock }
     fs.writeFileSync(c.files.scan, JSON.stringify({
-      version: VERSION, scannedTo: safe[c.key] - (c.safeLag ?? 0) - (scenario === 'omit-deposit' && c.key === 'eth' ? 1 : 0), wallets, txs: Object.fromEntries(txs.map((x) => [x.hash, x])),
+      version: VERSION, scannedTo: raw && c.key === 'base' ? trade.block - 1 : safe[c.key] - (c.safeLag ?? 0) - (scenario === 'omit-deposit' && c.key === 'eth' ? 1 : 0),
+      wallets, txs: Object.fromEntries(txs.map((x) => [x.hash, x])),
     }))
   }
 }
 
+// The hourly pass can also sample comparison-only networks. Keep them offline.
+for (const c of Object.values(COMPARE_CHAINS)) clientOf(c).getBlockNumber = async () => { throw new Error('comparison unavailable') }
 for (const c of Object.values(CHAINS)) {
   const k = c.key
   Object.assign(clientOf(c), {
@@ -125,24 +150,40 @@ for (const c of Object.values(CHAINS)) {
       const n = Number(blockNumber ?? (blockTag ? safe[k] : tip[k]))
       let ts = time[k](n)
       if (scenario === 'stale' && k === 'eth' && n === tip.eth) { hit('stale'); ts -= 300 }
-      return { number: BigInt(n), timestamp: BigInt(ts) }
+      return { number: BigInt(n), timestamp: BigInt(ts), transactions: raw && k === 'base' && n === trade.block ? [trade] : [] }
     },
-    async getTransactionCount() { return 0 },
+    async getTransactionCount({ address, blockNumber }) {
+      return k === 'base' && address === a ? (raw && blockNumber >= trade.block ? 2 : 1) : 0
+    },
+    async getTransaction({ hash }) {
+      assert.equal(hash, trade.hash)
+      return { from: a, to: pool, input: trade.selector, value: 0n }
+    },
+    async getTransactionReceipt({ hash }) {
+      assert.equal(hash, trade.hash)
+      hit(process.env.AERO_FRESH ? 'fresh-receipt' : 'safe-receipt')
+      return { logs: trade.logs, status: 'success', transactionIndex: 0, blockNumber: BigInt(trade.block), gasUsed: 100000n, effectiveGasPrice: 40000000n }
+    },
     async getCode({ address }) {
       if (address === gauge) return '0x363d3d373d3d3d363d73' + Object.keys(CHAINS.base.gaugeImpls)[0].slice(2) + '0'.repeat(30)
       return '0x'
     },
     async getBalance({ address, blockNumber }) {
+      if (raw && k === 'base' && address === a && blockNumber < trade.block) return gas
       if (k === 'arc' && address === a && blockNumber === 87401n) hit('last-at-cutoff')
       if (k === 'eth' && address === a && blockNumber === 4600n && process.argv[1]?.endsWith('invariants.test.mjs')) {
         hit('rechecked')
+        if (process.env.HOLD_CHECK) {
+          hit('checking')
+          await new Promise(() => setInterval(() => {}, 1000))
+        }
         if (scenario === 'reorg') return 1n
       }
       return k === 'base' && address === b ? 10n ** 18n : 0n
     },
     async simulateContract({ functionName }) {
       assert.equal(functionName, 'collect')
-      return { result: [scenario.startsWith('fees-') ? 100000n : 0n, 7_000000n] }
+      return { result: [scenario.startsWith('fees-') ? 100000n : 0n, scenario === 'changed' ? 17_000000n : 7_000000n] }
     },
     async readContract({ functionName, address, args, blockNumber }) {
       const n = Number(blockNumber)
@@ -152,10 +193,13 @@ for (const c of Object.values(CHAINS)) {
           if (args[0] !== a) return 0n
           if (scenario === 'omit-op' && k === 'op' && address === opUsd && n === 22600) return 1n
           if (k === 'base') {
+            if (scenario === 'unpriced-fill' && address === dust && n >= base - 25) return 3n
+            if (raw && address === dust) return (n < trade.block) === (raw[2] === 'out') ? 1n : 0n
             if (address === USDC) {
               if (noTx) return scenario === 'empty' ? 0n : 800_000000n
               if (scenario === 'offset-days' && n >= base - 21701 && n < base - 21501) return 1000_000000n
-              if (['withdraw', 'omit-withdraw', 'between'].includes(scenario) && n >= base - 25) return 375_000000n
+              if (['withdraw', 'omit-withdraw', 'between', 'unpriced-fill'].includes(scenario) && n >= base - 25) return 375_000000n
+              if (raw && n >= trade.block) return { in: 3200_000000n, out: 2800_000000n, split: 3000_000000n }[raw[1]]
               if (swaps && n >= base - 25) return 3020_000000n
             }
             if (address === WETH && swaps && n < base - 25) return 10n ** 18n
@@ -170,6 +214,7 @@ for (const c of Object.values(CHAINS)) {
           if (k === 'op' && address === opUsd && arrival && n >= arrival) return 91_000000n
           if (k === 'base' && address === btc && ['priced', 'rising', 'missing', 'opening', 'recovered', 'zero-quote', 'negative', 'nonfinite'].includes(scenario)) return 1_00000000n
           return 0n
+        case 'symbol': return 'UNKNOWN'
         case 'allPoolsLength': return 0n
         case 'ownerOf': return staked ? gauge : a
         case 'stakedContains': return true

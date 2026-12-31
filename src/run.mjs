@@ -24,10 +24,10 @@ import { tryRead } from '../lib/errors.mjs'
 import { PUBLIC_LOG } from '../lib/public.mjs'
 import { WALLETS, BASE_WALLETS, GROUPS, SCAN_FROM_BLOCK, START_DAY, TOKENS, ALL_TOKENS, CHAINS, COMPARE_CHAINS, WETH, CBETH, ZERO, LABELS, GAUGE_IMPLS, OVERRIDES_FILE, PRICE, BTC_FEED, CBETH_FEED, BTC_REF_POOL, EXTRA_WALLETS, PAUSED_WALLETS } from '../lib/config.mjs'
 import { daysBetween, cstDay, cstDayStartTs, prevDay, createTimeline } from '../lib/time.mjs'
-import { headOf } from '../lib/fresh.mjs'
+import { headOf, reportDirectory } from '../lib/fresh.mjs'
 import { priceAtTick, priceFromSqrt, amountsForLiquidity } from '../lib/univ3.mjs'
 
-const OUT = path.resolve('out')
+const OUT = reportDirectory()
 // A fresh pass (src/update.mjs, AERO_FRESH=1) is for the page alone: a chain whose safe head is minutes old
 // (lib/config.mjs freshSecs: Ethereum) is read to a little behind its latest block instead, the pools are
 // compared from the samples already kept, and nothing it reads is kept (src/update.mjs puts the caches back

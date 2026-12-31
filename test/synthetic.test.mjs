@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildLedger, owedPrincipal, positionsAt, gaugesAt, isExternal, accountKind } from '../lib/ledger.mjs'
+import { reconcileEvent } from '../lib/reconcile.mjs'
 import { costLinks } from '../lib/alerts.mjs'
 import { escrowAt, cowOrder } from '../lib/orders.mjs'
 import { TOPIC } from '../lib/abi.mjs'
@@ -617,6 +618,27 @@ test('swaps against an unpriced token in a wallet\'s own transaction are interna
   assert.equal(L.a.events.find((e) => e.hash === '0xe3').legs[0].unpricedSwap, undefined)
   assert.equal(L.a.events.find((e) => e.hash === '0xe4').legs[0].unpricedSwap, true)
   assert.deepEqual(L.a.unpriced, [STOCK])
+})
+
+test('unpriced exceptions require a net opposite movement and cannot spread to another payer or payee', () => {
+  const token = '0x' + 'e1'.repeat(20)
+  const sell = transfer(USDC, WA, FAKE, 250_000000n)
+  const receive = transfer(token, FAKE, WA, 1n)
+  const event = (...logs) => ledgerOf([{ hash: '0xf1', from: WA, logs }]).a.events[0]
+  const check = (e) => reconcileEvent(e, { chain: CHAINS.base, wallet: WALLETS[0], flows: [], liquidity: [], fees: [], owed: [], orders: [] })
+  check(event(sell, receive))
+  for (const other of [[transfer(token, EOA, WA, 1n)], [receive, transfer(token, WA, FAKE, 1n)]]) {
+    const e = event(sell, ...other)
+    assert.ok(!e.legs[0].unpricedSwap)
+    assert.throws(() => check(e), /one-sided internal/)
+  }
+  for (const extra of [transfer(USDC, WA, EOA, 2n), transfer(WETH, EOA, WA, 2n)]) {
+    const e = event(sell, receive, extra)
+    assert.deepEqual(e.legs.map((g) => !!g.unpricedSwap), [true, false])
+    assert.throws(() => check(e), /ambiguous payment/)
+    e.legs[1].unpricedSwap = true // even a mistaken whole-receipt exemption must fail
+    assert.throws(() => check(e), /ambiguous payment/)
+  }
 })
 
 test('Hyperlane message IDs pair discounted cross-chain swaps and small ETH bridges; messaging ETH fees and router dust are bridge fees', () => {

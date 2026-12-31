@@ -1,6 +1,9 @@
 // Only built-ins here. Loading config or prices in the runner could read local wallets or caches.
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { setTimeout as wait } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -37,6 +40,7 @@ export function replay(t, scenario = 'normal') {
   }
   assert.equal(run(['-e', ''], { ...offline, SEED: '1' }).status, 0, 'synthetic scan setup')
   const cache = () => Object.fromEntries(fs.readdirSync(file('data/cache')).map((f) => [f, fs.readFileSync(file('data/cache/' + f))]))
+  const out = () => Object.fromEntries(fs.readdirSync(file('out')).map((f) => [f, fs.readFileSync(file('out/' + f))]))
   const before = cache()
   const fresh = (vars) => run([here('src/update.mjs')], {
     ...vars, AERO_FRESH: '1', GITHUB_ACTIONS: 'true', AERO_TEST_CHECK: here('test/invariants.test.mjs'),
@@ -60,9 +64,8 @@ export function replay(t, scenario = 'normal') {
   }
   // Simulate the next refresh in the same installation. An invalid attempt
   // must leave the complete last good output available to the site builder.
-  function rejectNext(next, { hourly = false } = {}) {
+  function rejectNext(next, { hourly = false, reason = /wallet balance does not match recorded movements/ } = {}) {
     assert.ok(ok)
-    const out = () => Object.fromEntries(fs.readdirSync(file('out')).map((f) => [f, fs.readFileSync(file('out/' + f))]))
     const previous = out()
     const vars = { ...offline, SCENARIO: next }
     assert.equal(run(['-e', ''], { ...vars, SEED: '1' }).status, 0)
@@ -78,12 +81,44 @@ export function replay(t, scenario = 'normal') {
       assert.equal(hourlyPass.status, 1)
       assert.match(hourlyPass.stderr, /Accounting unavailable: transfer reconciliation failed/)
       assert.doesNotMatch(hourlyPass.stderr, /wallet balance does not match|ambiguous payment|one-sided internal/)
-      assert.match(json('data/cache/last-error.json').text, /wallet balance does not match recorded movements/)
+      assert.match(json('data/cache/last-error.json').text, reason)
       assert.deepEqual(out(), previous)
       const kept = cache()
       for (const key of Object.keys(saved).filter((k) => k.startsWith('scan'))) assert.deepEqual(kept[key], saved[key])
       assert.deepEqual(kept['snapshots.json'], saved['snapshots.json'])
     }
+  }
+  // Stop the actual local update only once the scan validation child is waiting
+  // for its archive balance. Its candidate would report $17 instead of $7.
+  async function interruptNext(signal) {
+    assert.ok(ok)
+    const previous = out(), saved = cache()
+    const vars = { ...offline, SCENARIO: 'changed', AERO_FRESH: '1', AERO_TEST_CHECK: here('test/invariants.test.mjs') }
+    const p = spawn(process.execPath, [here('src/update.mjs')], { cwd, env: { ...vars, HOLD_CHECK: '1' }, stdio: 'ignore' })
+    const exited = once(p, 'exit')
+    const deadline = Date.now() + 25_000
+    try {
+      while (!fs.existsSync(file('checking'))) {
+        assert.ok(p.exitCode === null && !p.signalCode && Date.now() < deadline, 'did not reach scan validation')
+        await wait(25)
+      }
+      assert.ok(!isDeepStrictEqual(cache(), saved), 'the fresh scan was not exercised')
+      const stages = fs.readdirSync(file('out')).filter((name) => name.startsWith('.fresh-'))
+      assert.equal(stages.length, 1)
+      assert.equal(json('out/' + stages[0] + '/summary.json').find((r) => r.scope === 'a').pnl_usd, 17)
+      for (const [name, bytes] of Object.entries(previous)) assert.ok(fs.readFileSync(file('out/' + name)).equals(bytes), name)
+      assert.ok(p.kill(signal))
+      assert.deepEqual(await exited, [signal === 'SIGINT' ? 130 : 143, null])
+    } finally {
+      if (p.exitCode === null && !p.signalCode) { p.kill('SIGTERM'); await exited }
+      fs.rmSync(file('checking'), { force: true })
+    }
+    assert.deepEqual(cache(), saved)
+    assert.deepEqual(out(), previous)
+    assert.ok(!fs.readdirSync(cwd).some((name) => name.startsWith('aero-kept-')))
+    assert.equal(run([here('src/update.mjs')], vars).status, 0)
+    assert.equal(json('out/summary.json').find((r) => r.scope === 'a').pnl_usd, 17)
+    assert.deepEqual(cache(), saved)
   }
   // Independently check why the pass failed. The public fresh log must not
   // distinguish these causes. The diagnostic child still runs in scratch.
@@ -93,5 +128,5 @@ export function replay(t, scenario = 'normal') {
     assert.equal(child.status, 1)
     assert.ok(child.stderr.includes('Transfer reconciliation') && child.stderr.includes(reason), 'wrong rejection reason')
   }
-  return { ok, build, json, rejectNext, rejectedFor, hit: (name) => fs.existsSync(file(name)) }
+  return { ok, build, json, rejectNext, interruptNext, rejectedFor, hit: (name) => fs.existsSync(file(name)) }
 }
