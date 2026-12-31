@@ -1,0 +1,160 @@
+name: One-time event classification 52908941459
+on:
+  push:
+    branches: [diag-event-check-52908941459]
+
+permissions: {}
+
+jobs:
+  classify:
+    if: >-
+      github.repository == '0xoneShot/aero-lp-dashboard' &&
+      github.ref == 'refs/heads/diag-event-check-52908941459' &&
+      github.event.created && !github.event.deleted && !github.event.forced &&
+      github.run_number == '1' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Verify the exact cache match
+        id: lookup
+        if: runner.debug != '1'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4, restore only
+        with:
+          path: cache.enc
+          key: scan-cache-52908941459-1
+          lookup-only: true
+
+      - name: Restore the verified encrypted cache
+        id: restored
+        if: >-
+          runner.debug != '1' &&
+          steps.lookup.outputs.cache-hit == 'true' &&
+          steps.lookup.outputs.cache-matched-key == 'scan-cache-52908941459-1'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: cache.enc
+          key: scan-cache-52908941459-1
+
+      - name: Stop on missing or inexact cache
+        if: >-
+          runner.debug == '1' ||
+          steps.restored.outputs.cache-hit != 'true' ||
+          steps.restored.outputs.cache-matched-key != 'scan-cache-52908941459-1'
+        run: |
+          echo 'Diagnostic category: UNAVAILABLE'
+          exit 1
+
+      - name: Classify in memory
+        if: >-
+          runner.debug != '1' &&
+          steps.restored.outputs.cache-hit == 'true' &&
+          steps.restored.outputs.cache-matched-key == 'scan-cache-52908941459-1'
+        shell: bash
+        env:
+          AERO_CONFIG: ${{ secrets.AERO_CONFIG }}
+        run: |
+          set +x
+          ulimit -c 0
+          unset NODE_OPTIONS NODE_DEBUG NODE_PATH
+          SECONDS=0
+          label=$(node --input-type=commonjs --no-addons - 2>/dev/null <<'NODE'
+          'use strict'
+          const fs = require('node:fs')
+          const crypto = require('node:crypto')
+          const fail = () => { throw new Error() }
+
+          // scripts/cache-crypt.mjs stores one authenticated, space-padded JSON
+          // object of file names to strings. Skip other entries without decoding them.
+          function onlyError(data) {
+            if (!data.length || data.length % (1024 * 1024) !== 0) fail()
+            let i = 0, record
+            function expect(byte) { if (data[i++] !== byte) fail() }
+            expect(123)
+            do {
+              expect(34)
+              const end = data.indexOf(34, i)
+              if (end <= i || end - i > 255) fail()
+              const name = data.toString('utf8', i, end)
+              if (!/^[A-Za-z0-9_.-]+\.json$/.test(name)) fail()
+              i = end + 1
+              expect(58)
+              const start = i
+              expect(34)
+              while (i < data.length && data[i] !== 34) {
+                const b = data[i++]
+                if (b < 32) fail()
+                if (b === 92) {
+                  const escaped = data[i++]
+                  if (escaped === 117) {
+                    if (!/^[0-9a-f]{4}$/.test(data.toString('latin1', i, i + 4))) fail()
+                    i += 4
+                  } else if (![34, 92, 47, 98, 102, 110, 114, 116].includes(escaped)) fail()
+                }
+              }
+              expect(34)
+              if (name === 'last-error.json') {
+                if (record !== undefined || i - start > 65536) fail()
+                record = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(start, i)))
+              }
+              if (data[i] !== 44) break
+              i++
+            } while (i < data.length)
+            expect(125)
+            while (i < data.length) expect(32)
+            if (typeof record !== 'string') fail()
+            return record
+          }
+
+          function classify(record) {
+            const { at, text } = JSON.parse(record)
+            if (typeof at !== 'string' || typeof text !== 'string' ||
+                JSON.stringify({ at, text }) + '\n' !== record || new Date(at).toISOString() !== at ||
+                at < '2026-12-31T05:30:08.000Z' || at > '2026-12-31T05:33:27.999Z') fail()
+            const [message, first, second] = text.split('\n', 3)
+            if (!/^    at reject \(file:\/\/\/[^()\r\n]+\/lib\/reconcile\.mjs:6:\d+\)$/.test(first) ||
+                !/^    at reconcileEvent \(file:\/\/\/[^()\r\n]+\/lib\/reconcile\.mjs:\d+:\d+\)$/.test(second)) fail()
+            const prefix = 'Error: Transfer reconciliation failed: '
+            if (!message.startsWith(prefix)) fail()
+            const labels = new Map([
+              ['payment missing from capital', 'CAPITAL_MATCH'],
+              ['unexpected capital movement', 'CAPITAL_EXTRA'],
+              ['ambiguous payment alongside swap', 'SWAP_AMBIGUITY'],
+              ['unclassified payment', 'UNCLASSIFIED'],
+              ['invalid reward', 'REWARD_TYPE'],
+              ['reward does not match claim', 'REWARD_MATCH'],
+              ['unexplained one-sided internal movement', 'ONE_SIDED_INTERNAL'],
+            ])
+            return labels.get(message.slice(prefix.length)) ?? 'UNAVAILABLE'
+          }
+
+          function diagnose() {
+            if (!process.env.AERO_CONFIG || process.env.RUNNER_DEBUG === '1') fail()
+            const key = crypto.createHash('sha256').update('aero-lp-dashboard cache v1\n').update(process.env.AERO_CONFIG).digest()
+            delete process.env.AERO_CONFIG
+            const info = fs.lstatSync('cache.enc')
+            if (!info.isFile() || info.size <= 28 || info.size > 256 * 1024 * 1024) fail()
+            const data = fs.readFileSync('cache.enc')
+            const cipher = crypto.createDecipheriv('aes-256-gcm', key, data.subarray(0, 12))
+            key.fill(0)
+            cipher.setAuthTag(data.subarray(12, 28))
+            const plain = cipher.update(data.subarray(28))
+            try {
+              if (cipher.final().length !== 0) fail()
+              return classify(onlyError(plain))
+            } finally {
+              plain.fill(0)
+            }
+          }
+          let label = 'UNAVAILABLE'
+          try { label = diagnose() } catch {}
+          process.stdout.write(label)
+          NODE
+          ) || label=UNAVAILABLE
+          unset AERO_CONFIG
+          case "$label" in
+            CAPITAL_MATCH|CAPITAL_EXTRA|SWAP_AMBIGUITY|UNCLASSIFIED|REWARD_TYPE|REWARD_MATCH|ONE_SIDED_INTERNAL) ;;
+            *) label=UNAVAILABLE ;;
+          esac
+          if (( SECONDS < 5 )); then sleep "$((5 - SECONDS))"; fi
+          printf 'Diagnostic category: %s\n' "$label"
+          [[ "$label" != UNAVAILABLE ]]
