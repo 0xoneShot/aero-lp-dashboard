@@ -224,3 +224,107 @@ test('decrypt, change scope, lose a view, switch wallets mid-refresh and age a l
   await see('#k-pnl', '$0.00')
   assert.deepEqual(errors, [])
 })
+
+test('wallet edit returns to the dashboard without changing the selection', { timeout: 45_000 }, async (t) => {
+  const dir = replay(t, 'late').build()
+  // Show the add controls with a synthetic public-key placeholder. This test never submits a tracking request.
+  const index = path.join(dir, 'index.html')
+  const slot = 'name="aero-job-key" content=""'
+  const html = fs.readFileSync(index, 'utf8')
+  assert.ok(html.includes(slot))
+  fs.writeFileSync(index, html.replace(slot, 'name="aero-job-key" content="' + 'A'.repeat(88) + '"'))
+  const origin = await serve(t, dir)
+  const page = await localPage(t)
+  await page.clock.setFixedTime(new Date('2027-01-02T04:01:00Z'))
+  const betaView = origin + '/data/' + (await deriveView([b])).name + '.json'
+  let requests = 0, betaMode = 'normal'
+  const held = Promise.withResolvers()
+  await page.context().route('**/*', (route) => {
+    const request = route.request()
+    if (request.url() === origin + '/previous') return route.fulfill({ contentType: 'text/html', body: '<title>Previous page</title>' })
+    if (['fetch', 'xhr'].includes(request.resourceType())) requests++
+    if (request.url() === betaView && betaMode === 'error') return route.fulfill({ status: 500 })
+    if (request.url() === betaView && betaMode === 'delay') { held.resolve(route); return }
+    return new URL(request.url()).origin === origin ? route.continue() : route.fulfill({ json: [] })
+  })
+  const at = (selector) => page.locator(selector)
+  const stored = () => page.evaluate(() => Object.fromEntries(
+    Object.entries(localStorage).filter(([key]) => key.startsWith('aero-'))))
+  const enter = async (value) => {
+    await at('#gate-input').fill(value)
+    await at('#gate-go').click()
+  }
+  const assertAlpha = async () => {
+    await at('#k-invested').filter({ hasText: '现值 $1,007，投入 $1,000' }).waitFor()
+    assert.equal(await page.evaluate(() => window.dash.params().scope), 'a')
+  }
+  await page.goto(origin + '/previous')
+  await page.goto(origin)
+  await at('#gate-input').waitFor()
+  assert.equal(await at('#gate-cancel').isVisible(), false)
+  await enter([a, b].join('\n'))
+  await at('.lp-scope button').filter({ hasText: 'Alpha' }).click()
+  await assertAlpha()
+  await page.waitForLoadState('networkidle')
+  const original = await stored()
+
+  for (const [width, exit] of [[1240, 'click'], [390, 'escape'], [390, 'back']]) {
+    await page.setViewportSize({ width, height: 844 })
+    const before = requests
+    await at('#site-switch').click()
+    assert.equal(await at('#gate-cancel').isVisible(), true, 'existing wallet can return from edit')
+    assert.equal(await at('#gate-input').evaluate((input) => input === document.activeElement), true)
+    await at('#gate-input').fill('invalid')
+    await at('#gate-go').click()
+    await at('#gate-msg').filter({ hasText: '42 位' }).waitFor()
+    assert.deepEqual(await stored(), original)
+    if (exit === 'click') await at('#gate-cancel').click()
+    else if (exit === 'escape') await at('#gate-input').press('Escape')
+    else await page.goBack()
+    await assertAlpha()
+    assert.equal(page.url(), origin + '/')
+    assert.equal(await at('#site-switch').evaluate((button) => button === document.activeElement), true)
+    assert.deepEqual(await stored(), original)
+    assert.equal(requests, before)
+  }
+  await page.goForward()
+  await assertAlpha()
+  assert.deepEqual(await stored(), original)
+
+  await at('#site-add-open').click()
+  await at('#site-add-addr').waitFor()
+  await at('#site-add-cancel').click()
+  await assertAlpha()
+  assert.deepEqual(await stored(), original)
+
+  betaMode = 'error'
+  await at('#site-switch').click()
+  await enter(b)
+  await at('#gate-msg').filter({ hasText: '数据加载失败' }).waitFor()
+  assert.deepEqual(await stored(), original)
+  await at('#gate-cancel').click()
+  await assertAlpha()
+
+  betaMode = 'delay'
+  await at('#site-switch').click()
+  await enter(b)
+  const delayed = await held.promise
+  await at('#gate-input').press('Escape')
+  await assertAlpha()
+  await delayed.continue()
+  await page.waitForLoadState('networkidle')
+  await assertAlpha()
+  assert.deepEqual(await stored(), original)
+
+  betaMode = 'normal'
+  await at('#site-switch').click()
+  await at('#gate-input').fill(b)
+  assert.ok((await page.evaluate(() => history.state?.scopeIndex)) >= 0)
+  await page.reload()
+  await assertAlpha()
+  assert.deepEqual(await stored(), original)
+  await at('#site-switch').click()
+  await enter(b)
+  await at('#k-invested').filter({ hasText: '现值 $2,500，投入 $2,500' }).waitFor()
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('aero-addresses'))), [b])
+})
