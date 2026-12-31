@@ -54,8 +54,14 @@ export async function verifyPage(w, data, wallets=[{key:'a',label:'Alpha',addres
       const figures = '现值 $' + fmt(row.value_usd) + '，投入 $' + fmt(row.invested_usd)
       await page.locator('#k-invested').filter({ hasText: figures }).waitFor()
       assert.equal(await page.locator('#lp-asof').innerText(), '数据截至 '+Number(row.as_of_cst.slice(5,7))+'/'+Number(row.as_of_cst.slice(8,10))+' '+row.as_of_cst.slice(11,16))
-      assert.equal(await page.locator('#k-pnl').innerText(), (row.pnl_usd > 0 ? '+' : '') + '$' + row.pnl_usd.toFixed(2))
-      assert.equal(await page.locator('#k-earn').innerText(), '$' + row.earn_total_usd.toFixed(2))
+      // The display rounds magnitudes >= 100 to whole dollars. The
+      // underlying encrypted view and accounting checks still use cents.
+      const usd = n => {
+        const digits = Math.abs(n) >= 100 ? 0 : 2
+        return n.toLocaleString('en-US', { style:'currency', currency:'USD', minimumFractionDigits:digits, maximumFractionDigits:digits })
+      }
+      assert.equal(await page.locator('#k-pnl').innerText(), (row.pnl_usd > 0 ? '+' : '') + usd(row.pnl_usd))
+      assert.equal(await page.locator('#k-earn').innerText(), usd(row.earn_total_usd))
     }
   } finally { await browser.close() }
 }

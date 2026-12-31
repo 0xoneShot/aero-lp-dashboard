@@ -13,14 +13,16 @@ fs.cpSync('lib',app+'/lib',{recursive:true})
 // Reuse the scanner's exact third-party log projection in this image only.
 const scan=read('lib/scan.mjs','aae9ced4e9c2b380f37bff9917438772d2ae27c73be31fb5e7528bee8a403587')
 fs.writeFileSync(app+'/lib/scan.mjs',scan+'\nexport { trim }\n')
-const run=read('src/run.mjs','d9e71d249f81437c213e2e5849598326f2dace727ff46d810fce85319cac44a8')
+const run=read('src/run.mjs','4e3e5db15cfc483d437c48790124499d67172dccbf6f15bf67cc188eeb21eb97')
 const prefix=run.split('// One snapshot per wallet and moment for every chain')[0]
-assert.ok(prefix.includes('await linkDirectCollects(')&&!prefix.includes('writeJson(OUT'))
+assert.ok(prefix.includes('await settle(')&&!prefix.includes('writeJson(OUT'))
 fs.writeFileSync(app+'/src/probe.mjs',prefix
  .replace('const baseHead = heads.base','await globalThis.bindHeads(heads)\nconst baseHead = heads.base')
  .replace('const readCollect = collectReadBudget()',`import {capture, finishCoverage} from '../diag/source.mjs'
+import {linkDirectCollects} from '../lib/collect.mjs'
 const readCollect = collectReadBudget()`)
- .replace('await linkDirectCollects({','await capture(linkDirectCollects, {')+
+ .replace('await settle(collections, { heads, cutoff, fresh: FRESH })',
+   'await settle(collections, { heads, cutoff, fresh: FRESH }, (input, origin)=>capture(linkDirectCollects,input,origin))')+
  '\nexport const verdict = await finishCoverage()\n')
 const rpc=fs.readFileSync('lib/rpc.mjs','utf8')
 assert.equal(rpc.split('createPublicClient({').length,2)
@@ -56,8 +58,7 @@ fs.writeFileSync(app+'/lib/collect-history.mjs',
 const before=fs.readFileSync(app+'/src/probe.mjs','utf8').split('export const verdict')[0]
 assert.equal(run.split('// One snapshot per wallet and moment for every chain').length,2)
 const checked=before.replace('import {capture, finishCoverage}', 'import {capture, failure, finishCoverage}')
-  .replace('await capture(linkDirectCollects, {','try { await capture(linkDirectCollects, {')
-  .replace(/(try \{ await capture\(linkDirectCollects, \{[^\n]+\}\))/, '$1 } catch { globalThis.stopProof(failure()) }')
+  .replace(/await settle\(collections,[^\n]+/, 'try { $& } catch { globalThis.stopProof(failure()) }')
 assert.ok(checked.includes('globalThis.stopProof(failure())'))
 fs.writeFileSync(app+'/src/run.mjs', checked+
   `const sourceVerdict = await finishCoverage(true)

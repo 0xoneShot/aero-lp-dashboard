@@ -31,7 +31,7 @@ async function proof(){
   need(settings.wallets.length>0)
   settings.wallets.forEach((w,i)=>w.label='Wallet '+(i+1))
   const base={PATH:'/',GITHUB_ACTIONS:'true',AERO_PAUSE_EXTRAS:'1',AERO_CONFIG:JSON.stringify(settings),
-    ...(synthetic?{SYNTHETIC:'1',SCENARIO:'range-limit'}:{})}
+    ...(synthetic?{SYNTHETIC:'1',SCENARIO:'range-segments'}:{})}
   const paths=['/work/record','/work/play']
   for(const cwd of paths) {
     fs.mkdirSync(cwd,{mode:0o700})

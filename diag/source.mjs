@@ -28,7 +28,7 @@ const methods = ['getCode','getBlock','readContract','simulateContract','getTran
 const books = ledger => Object.fromEntries(Object.entries(ledger).filter(([,v])=>Array.isArray(v?.events))
   .map(([k,v])=>[k,{events:structuredClone(v.events)}]))
 
-export async function capture(link, input) {
+export async function capture(link, input, origin) {
   const { chain, ledger, evidence, pairOf } = input
   const tape = [], initial = books(ledger)
   let next = 0, mismatch = false
@@ -59,7 +59,7 @@ export async function capture(link, input) {
     ...input, pairOf: (...args)=>call('pair',args,()=>pairOf(...args)),
     evidence: { ...evidence, client, logRequest:(f,ms,alt)=>call('logs',[f,alt],()=>evidence.logRequest(f,ms,alt)) },
   }
-  const group = { chain, tape, evidence, receipts: input.receipts }
+  const group = { chain, tape, evidence:origin ?? evidence, receipts: input.receipts }
   collected.push(group)
   await link(proof)
   const expected = books(ledger)
@@ -86,7 +86,8 @@ async function headers() {
     for (const [n,hash] of hashes) {
       const h = await evidence.client.getBlock({blockNumber:BigInt(n)})
       if (h.number!==BigInt(n) || !/^0x[0-9a-f]{64}$/.test(h.hash) ||
-          typeof h.timestamp!=='bigint' || (hash && h.hash!==hash)) return 'FORK'
+          typeof h.timestamp!=='bigint' || (hash && h.hash!==hash) ||
+          (evidence.anchors?.has(n) && evidence.anchors.get(n)!==h.hash)) return 'FORK'
       globalThis.recordHeader?.(chain.key,n,h.hash,!!hash,n===evidence.through?Number(h.timestamp):null)
       byHeight.set(n,h)
       if (n===evidence.through) {

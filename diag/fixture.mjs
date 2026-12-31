@@ -9,7 +9,7 @@ if(mode==='full') {
   if(process.cwd()!=='/work'||fs.readdirSync('.').length||process.env.AERO_CONFIG) process.exit(1)
   const {config}=await import('../test/acceptance/replay.mjs')
   process.env.AERO_CONFIG=cfg=JSON.stringify(config)
-  process.env.SCENARIO='range-limit'
+  process.env.SCENARIO='range-segments'
   process.env.SEED='1'
   await import('../test/acceptance/chain.mjs')
   for(const name of fs.readdirSync('data/cache')) archive[name]=fs.readFileSync('data/cache/'+name,'utf8')

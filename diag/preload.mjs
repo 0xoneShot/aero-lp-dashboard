@@ -34,6 +34,11 @@ if(['update.mjs','invariants.test.mjs'].includes(script)) {
     Date.now=()=>base+Math.floor(performance.now()-tick)
   } else if(child || script!=='update.mjs') fs.writeFileSync(prefix+'.clock',String(Date.now()),{flag:'wx'})
   if(child || script!=='update.mjs') await tape(script,true)
+  let segments=0
+  if (child) {
+    const {enableSegments}=await import('../lib/history-segments.mjs')
+    enableSegments({parent:TMPDIR,checkpoint(){segments++}})
+  }
   globalThis.stopProof=stop
   let bound=false,stage='scan'
   const control=async msg=>{
@@ -73,6 +78,7 @@ if(['update.mjs','invariants.test.mjs'].includes(script)) {
     if(hasEvent) indexed.push(k)
   }
   globalThis.proofCut=cut=>{
+    if ((fixture && segments<2) || fs.readdirSync(TMPDIR).some(n=>n.startsWith('proof-'))) stop('INSUFFICIENT')
     if(stage!=='reports' || !Number.isSafeInteger(cut.cutoff)) stop('INSUFFICIENT')
     if(timestamps.base!==cut.cutoff || Object.keys(timestamps).length!==4) stop('HEADERS FORK')
     fs.writeFileSync(PHASE+'.cut',JSON.stringify({...cut,headers,indexed}),{flag:'wx'})

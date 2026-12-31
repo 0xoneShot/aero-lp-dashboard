@@ -8,8 +8,7 @@ import { a, b } from '../replay.mjs'
 const need = (ok, code) => { if (!ok) throw Error(code) }
 const height = n => '0x' + n.toString(16)
 const tag = n => '0x' + n.toString(16).padStart(64,'0')
-const nums = Array.from({ length: 9 }, (_, i) => i + 1)
-const ids = nums.map(tag)
+const numbers = segmented => Array.from({ length: segmented ? 17 : 9 }, (_, i) => i + 1)
 const url = 'https://history.invalid/'
 const head = { base: 56036527 }
 function filter(npm, f) {
@@ -17,12 +16,13 @@ function filter(npm, f) {
   gate(url,{ id:1,jsonrpc:'2.0',method:'eth_getLogs',params:[f] }, {base:chain}, head)
 }
 
-// The independent collector uses groups of four and 997-block pages.
+// The independent collector uses groups of four or six and 997-block pages.
 // It never copies the candidate's filter schedule or its cursor state.
-export async function sourceRanges(npm, transfer, kinds, read) {
+export async function sourceRanges(npm, transfer, kinds, read, segmented=false) {
+  const ids = numbers(segmented).map(tag), width = segmented ? 6 : 4
   const pages = []
-  for (let i=0; i<ids.length; i+=4) {
-    const group = ids.slice(i,i+4)
+  for (let i=0; i<ids.length; i+=width) {
+    const group = ids.slice(i,i+width)
     let from = 56015027 + i*140
     while (from <= head.base) {
       const active = group.filter((_,j)=>56015027+(i+j)*140<=from)
@@ -63,7 +63,8 @@ export function rangeCoverage(s, phase, reads) {
   const through=s.cuts[phase??'fresh']
   const { heads, covered }=inventory({chain,receipts,tape,evidence:{through,snapshots:new Map([[a,{}],[b,{}]])}})
   for(const [h,hash] of heads) need(hash===null || hash===s.headers[h]?.hash,'PAGE_FORK')
-  need(covered.size===18 && s.receipts.length===18 && Object.keys(s.raw).length===18,'INVENTORY')
+  const count = s.segmented ? 34 : 18
+  need(covered.size===count && s.receipts.length===count && Object.keys(s.raw).length===count,'INVENTORY')
   for (const tx of s.receipts) {
     need(covered.has(tx.hash) && tx.from===a && tx.to===s.npm && tx.block<=through,'INVENTORY')
     // All fixture transactions are wallet-originated. No projection.
@@ -75,13 +76,14 @@ export function rangeCoverage(s, phase, reads) {
 // changes for each wallet; the nine payouts cancel at combined scope.
 export function auditRanges(s, phase, data, reads) {
   rangeCoverage(s,phase,reads)
+  const nums = numbers(s.segmented), count = nums.length, initial = s.segmented ? 9000 : 5000, fee = count * 7
   const n=s.cuts[phase]
   const answer=(method,match,value)=>{
     const rows=reads.filter(({key:[c,m,args],phase:p})=>c==='base'&&m===method&&match(args[0])&&
       (p===phase || Number(args[0].blockNumber)===56014926))
     need(rows.length && rows.every(r=>!r.error&&same(r.value,value)),'STATE')
   }
-  for(const [h,usdA,usdB] of [[56014926,5000,0],[n,500,63]]) for(const who of [a,b]){
+  for(const [h,usdA,usdB] of [[56014926,initial,0],[n,500,fee]]) for(const who of [a,b]){
     const at=q=>Number(q.blockNumber)===h
     answer('getBalance',q=>at(q)&&q.address===who,who===a?0n:10n**18n)
     for(const coin of [s.USDC,s.WETH]) answer('readContract',q=>at(q)&&q.address===coin&&q.functionName==='balanceOf'&&q.args[0]===who,
@@ -119,8 +121,8 @@ export function auditRanges(s, phase, data, reads) {
     need(pp.length===1 && pp[0].value_usd===500 && pp[0].fees_usd===0 && pp[0].pending_usd===0 &&
       pp[0].status==='未质押','POSITION')
   }
-  need(data.positions.length===9 && data.events.length===36,'POSITION')
-  for (const [scope,invested,value,gain] of [['a',4937,5000,63],['b',2563,2563,0],['total',7500,7563,63]]) {
+  need(data.positions.length===count && data.events.length===count*4,'POSITION')
+  for (const [scope,invested,value,gain] of [['a',initial-fee,initial,fee],['b',2500+fee,2500+fee,0],['total',initial+2500,initial+2500+fee,fee]]) {
     for (const name of ['summary','daily']) {
       const rows=get(name,scope), [r]=rows
       need(data[name].length===3 && rows.length===1 && r.invested_usd===invested && r.value_usd===value &&
@@ -129,11 +131,11 @@ export function auditRanges(s, phase, data, reads) {
     }
     if (scope==='total') continue
     const flows=get('flows',scope).filter(r=>r.kind!=='opening')
-    need(flows.length===9 && same(new Set(flows.map(r=>r.hash)),claims) &&
+    need(flows.length===count && same(new Set(flows.map(r=>r.hash)),claims) &&
       flows.every(r=>r.kind==='between' && r.usd===(scope==='a'?-7:7)),'NET_FLOWS')
     need(get('holdings',scope).reduce((x,r)=>x+r.value_usd,0)===value,'HOLDINGS')
     need(same(get('attribution',scope).map(r=>r.usd),[invested,0,0,gain,0,0,0,value]),'ATTRIBUTION')
   }
   const fees=get('events','a').filter(r=>r.kind==='收取手续费')
-  need(fees.length===9 && fees.every(r=>r.usd===7) && same(new Set(fees.map(r=>r.tx)),claims),'EVENTS')
+  need(fees.length===count && fees.every(r=>r.usd===7) && same(new Set(fees.map(r=>r.tx)),claims),'EVENTS')
 }

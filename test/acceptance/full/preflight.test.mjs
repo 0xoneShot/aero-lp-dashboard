@@ -373,7 +373,7 @@ fs.writeFileSync('checked-'+process.env.PHASE,'OK')
     for(const phase of ['safe','fresh']) {
       const options={PHASE:phase,...(phase==='fresh'?{AERO_FRESH:'1'}:{})}
       base.run('npm run update',options)
-      const r=w.run('npm run update',options)
+      const r=w.run('npm run update',{...options,TEST_SEGMENTS:'1'})
       assert.equal(r.stderr,'')
       assert.deepEqual(Object.keys(w.tree('out')).sort(),reports.map(k=>k+'.json'))
       assert.deepEqual(w.tree('out'),base.tree('out'))
@@ -411,4 +411,79 @@ try { ${hook} } catch {fs.writeFileSync('rejected','BOOKS_FAILED'); throw Error(
     assert.deepEqual(w.tree('public/data'),views)
     assert.deepEqual(w.tree('data/cache'),cache)
   }
+})
+
+test('segmented evidence exceeds one slice, preserves both seven-file outputs and replays offline', async t => {
+  const scenario='range-segments', fixture=source(t,scenario)
+  const ref=workspace(t,scenario)
+  fs.writeFileSync(ref.f('cache.enc'),fixture.initial)
+  ref.run('node scripts/cache-crypt.mjs open')
+  const history=ref.f('lib/collect-history.mjs')
+  const original=fs.readFileSync(history,'utf8')
+  const failed=ref.run('npm run update',{PHASE:'safe',REFERENCE:'1'},true)
+  assert.match(failed.stdout+failed.stderr,/HISTORY/)
+  // Unrestricted, disposable synthetic reference only. Keep all evidence checks.
+  fs.writeFileSync(history,original.replace('let left = 256','let left = Infinity'))
+  const recording=steps(t,scenario,fixture,false)
+  const playback=steps(t,scenario,fixture,false,recording)
+  for(const phase of ['safe','fresh']){
+    ref.run('npm run update',{PHASE:phase,REFERENCE:'1',...(phase==='fresh'?{AERO_FRESH:'1'}:{})})
+    for(const copy of [recording,playback]){
+      assert.deepEqual(copy.phases[phase].out,ref.tree('out'))
+      assert.equal(copy.w.read(phase+'.slices').length,2)
+      assert.ok(!fs.readdirSync(copy.w.f('.')).some(n=>n.startsWith('proof-')))
+    }
+    const pages=JSON.parse(recording.w.read(phase+'-pages.json')).filter(p=>!p[4])
+    // Each ID also needs three distinct owner/positions pairs and a closing simulation.
+    assert.ok(pages.length+17*7>256)
+    t.diagnostic(phase+' '+pages.length+' successful pages, 17 independent positions')
+  }
+  await verifyPage(playback.w,playback.phases.fresh.data)
+  const w=recording.w, old=w.tree('out'), views=w.tree('public/data'), prior=w.tree('data/cache')
+  for(const [phase,fault] of [['safe','missing'],['fresh','tamper']]) {
+    const fresh=phase==='fresh'
+    const failed=w.run('npm run update',{PHASE:phase,SEGMENT_FAULT:fault,...(fresh?{AERO_FRESH:'1'}:{})},true)
+    assert.match(failed.stdout+failed.stderr,fresh?/nothing of it is published/:/HISTORY/)
+    assert.ok(w.read('fault-injected').length)
+    fs.unlinkSync(w.f('fault-injected'))
+    assert.deepEqual(w.tree('out'),old)
+    assert.deepEqual(w.tree('public/data'),views)
+    for(const [n,v] of Object.entries(prior)) if(/^(scan.*|snapshots)\.json$/.test(n))
+      assert.deepEqual(w.read('data/cache/'+n),v)
+    assert.ok(!fs.readdirSync(w.f('.')).some(n=>n.startsWith('proof-')))
+  }
+})
+
+// Replace only the caller in a disposable checkout. The same collector
+// must accept an explicit pause even when a retryable index refusal has
+// already occurred. A restart cannot ask the provider for that prefix.
+test('resume an interrupted 17-NFT update at a committed boundary',t=>{
+  const scenario='range-segments', fixture=source(t,scenario)
+  const w=workspace(t,scenario)
+  fs.writeFileSync(w.f('cache.enc'),fixture.initial)
+  w.run('node scripts/cache-crypt.mjs open')
+  const file=w.f('src/run.mjs')
+  const sourceText=fs.readFileSync(file,'utf8')
+  const entry='await settle(collections, { heads, cutoff, fresh: FRESH })'
+  assert.equal(sourceText.split(entry).length,2)
+  fs.writeFileSync(file,sourceText.replace(entry, `
+import { historyJob } from '../lib/history-segments.mjs'
+const ctx={heads,cutoff,fresh:FRESH}
+let chunks=0
+const owner=historyJob({parent:process.cwd(),checkpoint:()=>++chunks!==1})
+try {
+  if(await owner.run(collections,ctx)!==false) throw Error('expected a pause')
+  const old=JSON.parse(fs.readFileSync('safe-pages.json'))
+  if(!old.some(p=>p[4]) || old.length===0) throw Error('missing prefix')
+  if(!await owner.run(collections,ctx)) throw Error('incomplete')
+  fs.writeFileSync('resumed','yes')
+} finally { owner.close() }
+`))
+  const pass=processPass(w,'safe',false,fixture,false)
+  assert.equal(w.read('resumed').toString(),'yes')
+  const pages=JSON.parse(w.read('safe-pages.json'))
+  assert.equal(pages.filter(p=>!p[4]).length,150)
+  assert.equal(new Set(pages.filter(p=>!p[4]).map(p=>JSON.stringify(p))).size,150)
+  assert.equal(pass.data.summary.find(x=>x.scope==='total').pnl_usd,119)
+  assert.ok(!fs.readdirSync(w.f('.')).some(n=>n.startsWith('proof-')))
 })

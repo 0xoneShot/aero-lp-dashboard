@@ -27,13 +27,14 @@ const url = CHAINS.base.rpc.logs[0], pages = [], headers = {}
 const kinds = [TOPIC.IncreaseLiquidity, TOPIC.IncreaseLiquidityV3, TOPIC.DecreaseLiquidity, TOPIC.Collect]
 let calls = 0
 const budget = sourceBudget()
-const ranges = process.env.SCENARIO === 'range-limit'
+const segmented = process.env.SCENARIO === 'range-segments'
+const ranges = segmented || process.env.SCENARIO === 'range-limit'
 const raw = {}
 if (ranges) {
   pages.push(...await sourceRanges(npm,TOPIC.Transfer,kinds,f=>{
     calls=budget()
     return rawRpc(url,'eth_getLogs',[f])
-  }))
+  },segmented))
   for(const {hash} of receipts) {
     calls=budget()
     raw[hash]=await clientOf(CHAINS.base).getTransactionReceipt({hash})
@@ -58,5 +59,5 @@ for (const n of new Set(op.map(x => x.block))) {
   calls = budget()
   opHeaders[n] = await clientOf(CHAINS.op).getBlock({ blockNumber: BigInt(n) })
 }
-fs.writeFileSync('source.json', encode({ ranges, raw, receipts, op, opHeaders, pages, headers, cuts, npm, gauge, router, pool,
+fs.writeFileSync('source.json', encode({ ranges, segmented, raw, receipts, op, opHeaders, pages, headers, cuts, npm, gauge, router, pool,
   opUsd, USDC, WETH, kinds, transfer: TOPIC.Transfer, calls }), { mode: 0o600 })

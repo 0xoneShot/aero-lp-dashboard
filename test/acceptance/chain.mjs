@@ -115,7 +115,8 @@ const wbtc = token(CHAINS.base, 'WBTC'), wbtcFeed = CHAINS.base.tokens[wbtc].pri
 const across = (c) => Object.keys(c.bridges).find((addr) => c.bridges[addr] === 'Across')
 const word = (v) => BigInt(v).toString(16).padStart(64, '0')
 const hex = (...vs) => '0x' + vs.map(word).join('')
-const idsExpected = ranges ? Array.from({ length: 9 }, (_, i) => hex(i + 1)) : []
+const segmented = scenario.startsWith('range-segments')
+const idsExpected = ranges ? Array.from({ length: segmented ? 17 : 9 }, (_, i) => hex(i + 1)) : []
 const send = (address, from, to, amount) => ({ address, topics: [TOPIC.Transfer, hex(from), hex(to)], data: hex(amount) })
 // Normal: $500 in USDC above [-204000, -202000]. WBTC: one coin below
 // [64000, 66000], L = ceil(1e8 / (1.0001**-32000 - 1.0001**-33000)).
@@ -493,7 +494,7 @@ for (const c of Object.values(CHAINS)) {
           if (ranges && k === 'base' && address === USDC) {
             const done = archive.filter(r => r.block <= n && r.logs.some(l => l.topics[0] === TOPIC.Collect)).length
             const opened = archive.filter(r => r.block <= n && r.logs.some(l => l.topics[0] === TOPIC.IncreaseLiquidityV3)).length
-            if (args[0] === a) return BigInt(5000 - opened * 500) * 1000000n
+            if (args[0] === a) return BigInt((segmented ? 9000 : 5000) - opened * 500) * 1000000n
             if (args[0] === b) return BigInt(done * 7) * 1000000n
           }
           if (refund && k === 'base') {
