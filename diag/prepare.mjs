@@ -47,6 +47,7 @@ const out=src.split('\n').map((s,i)=>{
  }
  if(n===217||n===235)s=s.replace(/reconcileClaimable\(.*\)/, "guardDebt('L"+n+"',()=> $&)")
  if(n===429)s=s.replace('reject()', "mark('HISTORY',lastRead());reject()")
+ if(s.trim()==='accept(logs, topics, from, to)') s+='; globalThis.joint?.accept(filter,logs)'
  if(n===358)s="        noteTarget()\n"+s
  return s
 }).join('\n')
@@ -58,7 +59,14 @@ fs.writeFileSync(app+'/lib/collect-history.mjs',
 const before=fs.readFileSync(app+'/src/probe.mjs','utf8').split('export const verdict')[0]
 assert.equal(run.split('// One snapshot per wallet and moment for every chain').length,2)
 const checked=before.replace('import {capture, finishCoverage}', 'import {capture, failure, finishCoverage}')
-  .replace(/await settle\(collections,[^\n]+/, 'try { $& } catch { globalThis.stopProof(failure()) }')
+  .replace(/await settle\(collections,[^\n]+/, `globalThis.startHistory(collections,{heads,cutoff,fresh:FRESH})
+if(globalThis.joint){
+  await settle(collections, { heads, cutoff, fresh:FRESH }, input=>
+    capture(linkDirectCollects,input,collections.find(g=>g.chain===input.chain).evidence))
+} else {
+  try { $& } catch { globalThis.stopProof(failure()) }
+}
+globalThis.endHistory()`)
 assert.ok(checked.includes('globalThis.stopProof(failure())'))
 fs.writeFileSync(app+'/src/run.mjs', checked+
   `const sourceVerdict = await finishCoverage(true)
@@ -69,5 +77,13 @@ import { checkBooks } from '../diag/books.mjs'
 try { checkBooks({ state, pairSaved, codeCache, WETH, owedBooks, ext, startBase, CHAINS, WALLETS, ALL_TOKENS, snaps, prices, ledger, walletData, blocks, days, cutoff, openingBlock, head, OUT }) } catch { globalThis.stopProof("BOOKS_FAILED") }
 globalThis.proofDone()
 `)
+// Observe the actual committed budget boundary; never turn another
+// failure into a retry, or change the collector's count or deadline.
+const hourly=fs.readFileSync('lib/hourly-history.mjs','utf8')
+assert.equal(hourly.split('job.checkpoint()').length,2)
+assert.equal(hourly.split('async function dispatch(fn) {').length,2)
+fs.writeFileSync(app+'/lib/hourly-history.mjs',hourly
+  .replace('job.checkpoint()', 'job.checkpoint(); globalThis.committedSlice()')
+  .replace('async function dispatch(fn) {','$& globalThis.chargeSlice()'))
 fs.copyFileSync('src/update.mjs',app+'/src/update.mjs')
 fs.copyFileSync('src/update-output.mjs',app+'/src/update-output.mjs')

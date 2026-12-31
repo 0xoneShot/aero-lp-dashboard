@@ -12,6 +12,7 @@ export async function tape(script,paired=false) {
   const queue = new Map()
   if (PLAY && fs.existsSync(log)) {
     for (const row of fs.readFileSync(log, 'utf8').trim().split('\n').map(decode)) {
+      if (paired && globalThis.joint && row.history) { globalThis.joint.register(row); continue }
       const k = encode(row.key)
       if (!queue.has(k)) queue.set(k, [])
       queue.get(k).push(row)
@@ -23,9 +24,10 @@ export async function tape(script,paired=false) {
   }
   async function call(key, read) {
     if (PLAY) {
-      const row = queue.get(encode(key))?.shift()
+      const stage = paired && globalThis.joint?.active
+      const row = stage ? globalThis.joint.read(key) : queue.get(encode(key))?.shift()
       if (!row) stop('UNRECORDED')
-      fs.appendFileSync(path + '.used', '1')
+      if (!stage) fs.appendFileSync(path + '.used', '1')
       if (row.error === 'ABSENT') throw new ContractFunctionZeroDataError({ functionName: key[2][0].functionName })
       if (row.error) throw Error('fixture source unavailable')
       return row.value
@@ -34,6 +36,7 @@ export async function tape(script,paired=false) {
     if (fs.existsSync('charged') && fs.statSync('charged').size >= 24000) stop('CALL_LIMIT')
     fs.appendFileSync('charged', '1')
     const row = { key, phase: PHASE }
+    if (paired && globalThis.insideHistory) row.history = true
     const start = performance.now()
     try {
       const result=await read()

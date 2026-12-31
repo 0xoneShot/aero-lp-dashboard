@@ -61,7 +61,9 @@ export async function capture(link, input, origin) {
   }
   const group = { chain, tape, evidence:origin ?? evidence, receipts: input.receipts }
   collected.push(group)
+  globalThis.joint?.enter()
   await link(proof)
+  globalThis.joint?.leave(group)
   const expected = books(ledger)
   group.play = async read => {
     await link({...proof,ledger:initial,evidence:{...proof.evidence,read}})
@@ -78,6 +80,10 @@ async function headers() {
     const {chain, evidence, receipts}=group
     checkProjected(receipts,evidence.through)
     const {heads:hashes,covered}=inventory(group)
+    for(const n of globalThis.extraHeads?.(chain.key)??[]) {
+      if (!Number.isSafeInteger(n)) return 'MISMATCH'
+      if (!hashes.has(n)) hashes.set(n,null)
+    }
     const byHeight = new Map()
     if (covered.size>remaining) return 'HEADER_CAP'
     remaining-=covered.size
@@ -95,6 +101,7 @@ async function headers() {
         if (ceiling===undefined || h.timestamp>ceiling) return 'FORK'
       }
     }
+    globalThis.keepEvidence?.(group,byHeight)
     for (const hash of covered) {
       const tx = receipts[hash]
       const prior = group.tape.filter(row=>row.name==='getTransactionReceipt' && row.args.hash===hash)

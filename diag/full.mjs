@@ -6,6 +6,7 @@ import {isDeepStrictEqual as same} from 'node:util'
 import {config} from '../test/acceptance/replay.mjs'
 import {filter} from './safe.mjs'
 import {relay} from './worker.mjs'
+import {joint,pin} from './joint.mjs'
 const synthetic=process.argv[2]==='synthetic'
 const end=performance.now()+1029000
 const reports=['attribution','daily','events','flows','holdings','positions','summary'].map(x=>x+'.json')
@@ -15,11 +16,15 @@ const tree=d=>Object.fromEntries(fs.readdirSync(d).sort().map(n=>[n,read(d+'/'+n
 let status='INSUFFICIENT'
 const reject=s=>stop(typeof s==='string' && !s.endsWith('_OK')?s:'INSUFFICIENT')
 const stop=s=>{fs.writeSync(1,filter(s));process.exit(0)}
-const run=(cwd,env,args,guard)=>{
+const run=(cwd,env,args,guard,mayPause=false)=>{
   const ms=Math.floor(end-performance.now())
   need(ms>0)
   const r=spawnSync('/node',args,{cwd,env,timeout:ms,killSignal:'SIGKILL',maxBuffer:16*1024*1024,encoding:'utf8'})
   if(fs.existsSync(cwd+'/blocked')) reject(read(cwd+'/blocked').toString())
+  if(mayPause && r.status===1 && fs.existsSync(cwd+'/paused')) {
+    need(!r.error && !r.signal && /Accounting unavailable: transfer reconciliation failed/.test(r.stdout+r.stderr))
+    return 1
+  }
   need(!r.error && !r.signal && r.status===0 && !r.stderr && (!guard||guard(r.stdout)))
 }
 async function proof(){
@@ -59,6 +64,7 @@ async function proof(){
   }
   fs.cpSync(paths[0]+'/data',paths[1]+'/data',{recursive:true})
   const saved={}
+  let checkRecord, checkPlayback
   for (const cwd of paths) {
     const play=cwd===paths[1]
     const env={...base,TMPDIR:cwd,HOME:cwd,NODE_OPTIONS:'--import=/app/diag/preload.mjs',...(play?{PLAY:'1'}:{})}
@@ -94,14 +100,24 @@ async function proof(){
       const count=read(cwd+'/'+name).toString().trim().split('\n').length
       if(play) need(read(cwd+'/'+name.replace('.jsonl','.used')).length===count)
     }
+    if(play){
+      checkRecord(cwd)
+      checkPlayback=pin(cwd,true)
+    } else checkRecord=pin(cwd)
     status='BUILD_FAILED'
     run(cwd,{...base,TMPDIR:cwd,HOME:cwd},['/app/scripts/build-site.mjs'])
   }
   status='BROWSER_FAILED'
-  const cwd=paths[1]
   const {verifyPage}=await import('../test/acceptance/full/page.mjs')
-  const data=Object.fromEntries(['summary','daily'].map(k=>[k,JSON.parse(read(cwd+'/out/'+k+'.json'))]))
-  await verifyPage({f:name=>cwd+'/'+name,read:name=>read(cwd+'/'+name)},data,settings.wallets)
+  const browser=async cwd=>{
+    const data=Object.fromEntries(['summary','daily'].map(k=>[k,JSON.parse(read(cwd+'/out/'+k+'.json'))]))
+    await verifyPage({f:name=>cwd+'/'+name,read:name=>read(cwd+'/'+name)},data,settings.wallets)
+  }
+  await browser(paths[1])
+  status='REPLAY_FAILED'
+  const check=()=>{checkRecord(paths[0]);checkPlayback(paths[1])}
+  await joint({base,seed:req.files,saved,run,reports,browser,check})
+  check()
   need(performance.now()<end)
   return synthetic?'SYNTHETIC_FULL_OK':'ISOLATED_FULL_OK'
 }

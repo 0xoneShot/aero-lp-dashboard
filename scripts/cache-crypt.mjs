@@ -12,8 +12,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { storeOk } from '../lib/requests.mjs'
+import { requireFirstAttempt, requireLatest } from '../lib/cache-generation.mjs'
 
 const hourly = process.env.AERO_HOURLY_HISTORY === '1'
+if (hourly && ['open','seal'].includes(process.argv[2])) requireFirstAttempt()
 const generation = '@hourly-v1'
 const config = process.env.AERO_CONFIG
 if (!config) throw new Error('AERO_CONFIG is not set')
@@ -63,7 +65,6 @@ if (process.argv[2] === 'seal') {
       for (const f of Object.keys(files)) delete files[f]
       Object.assign(files,prior)
     } else if (!files['history-proof.json']) throw Error('Hourly proof missing')
-    if (!/^\d+$/.test(process.env.GITHUB_RUN_ID) || process.env.GITHUB_RUN_ATTEMPT !== '1') throw Error('Invalid hourly generation')
     files[generation] = 'scan-cache-' + process.env.GITHUB_RUN_ID + '-1'
   }
   seal(files, FILE, 1024 * 1024)
@@ -80,7 +81,6 @@ if (process.argv[2] === 'seal') {
   if (fs.existsSync(FILE)) {
     const files = open(FILE)
     if (hourly) {
-      const {requireLatest} = await import('../lib/cache-generation.mjs')
       if (files['history-proof.json'] && !files[generation]) throw Error('Unbound checkpoint')
       await requireLatest(files[generation])
       witness(files)

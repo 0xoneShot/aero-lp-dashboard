@@ -560,11 +560,12 @@ test('ordinary hourly proof resumes in a new process and validates the advancing
 
 // Exercise the workflow's actual restore/open, update, failure seal and
 // success seal, across disposable runners. No network or external config.
-function runner(t,initial,id,prev=id-1,stop=false) {
+function runner(t,initial,id,prev=id-1,stop=false,actual={}) {
   const w=workspace(t,normal)
   if(initial) fs.writeFileSync(w.f('cache.enc'),initial)
   fs.appendFileSync(w.f(dir+'transport.mjs'),`
 if (script==='cache-crypt.mjs') globalThis.fetch=async(url,opts)=>{
+  fs.appendFileSync('metadata-reads','1')
   if(url!=='https://api.github.com/repos/example/synthetic/actions/workflows/refresh.yml/runs?branch=main&per_page=100' ||
      opts.headers.authorization!=='Bearer synthetic' || opts.redirect!=='error') process.exit(92)
   return Response.json({workflow_runs:[${id},${id-1}].map((id,i)=>({
@@ -574,10 +575,18 @@ if (script==='cache-crypt.mjs') globalThis.fetch=async(url,opts)=>{
 }
 `)
   const env={AERO_HOURLY_HISTORY:'1',GITHUB_RUN_ID:String(id),GITHUB_RUN_ATTEMPT:'1',
-    GITHUB_REPOSITORY:'example/synthetic',GH_TOKEN:'synthetic', AERO_MATCHED_SCAN:'scan-cache-'+prev+'-1'}
+    GITHUB_REPOSITORY:'example/synthetic',GH_TOKEN:'synthetic', AERO_MATCHED_SCAN:'scan-cache-'+prev+'-1',
+    GITHUB_RUN_NUMBER:String(id),FULL:'true',...actual}
   const r=w.run('node scripts/cache-crypt.mjs open',env,stop)
   if(stop) {
-    assert.match(r.stderr,/checkpoint unavailable|Cannot verify the previous hourly checkpoint/)
+    assert.match(r.stderr,/checkpoint unavailable|Cannot verify the previous hourly checkpoint|Invalid hourly generation/)
+    if(actual.GITHUB_RUN_ATTEMPT!==undefined){
+      assert.match(r.stderr,/Invalid hourly generation/)
+      assert.ok(!fs.existsSync(w.f('metadata-reads')))
+      assert.ok(!fs.existsSync(w.f('charged')))
+      assert.ok(!fs.existsSync(w.f('data/cache')))
+      return
+    }
     assert.deepEqual(w.tree('data/cache'),{})
     return
   }
@@ -740,4 +749,39 @@ test('ordinary hourly time slice resumes inside an ID batch, with no repeated qu
       checkpoint=w.seal(false)
     }
   }
+})
+
+test('ordinary hourly retry with stale attempt metadata makes zero reads after 4 x 256',t=>{
+  let previous=source(t,normal).initial
+  for(let id=101;id<=104;id++){
+    const w=runner(t,previous,id)
+    // Count dispatches in this private copy without changing the budget.
+    const file=w.f('lib/collect-history.mjs')
+    fs.writeFileSync(file,"import {appendFileSync as count} from 'node:fs'\n"+
+      fs.readFileSync(file,'utf8').replace('check(left-- > 0 && ms > 0)',"$&; count('logical','1')"))
+    // Simulate a disk interruption after reservation. Only the reserved
+    // attempt, never its incomplete work, can enter the next generation.
+    fs.appendFileSync(w.f(dir+'transport.mjs'),`
+if(script==='update.mjs'){
+  const write=fs.writeFileSync
+  let pending=0
+  fs.writeFileSync=(path,...rest)=>{
+    if(String(path).startsWith('data/cache/history-proof.json.') && ++pending===2)
+      throw Error('synthetic interruption')
+    return write(path,...rest)
+  }
+}
+`)
+    const prior=priorReports(w)
+    hourly(w,true)
+    assert.equal(w.read('logical').length,256)
+    assert.deepEqual(stable(w),prior.cache)
+    assert.deepEqual(w.tree('out'),prior.out)
+    if(id!==104) previous=w.seal(false)
+  }
+  // Lost seal on the fourth run. The retry is given the third cache,
+  // same run ID, and an API fixture that still advertises attempt 1.
+  for(const attempt of ['2','', '01'])runner(t,previous,104,103,true,{GITHUB_RUN_ATTEMPT:attempt})
+  runner(t,previous,104,103,true,{GITHUB_RUN_NUMBER:'103'})
+  runner(t,previous,104,103,true,{FULL:'false'})
 })
