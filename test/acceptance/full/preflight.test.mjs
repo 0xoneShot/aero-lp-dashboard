@@ -297,11 +297,17 @@ test('grouped source rejects partial membership, conflicting receipts and manufa
 // Verify the fixture-independent guard used by the isolated coordinator too.
 // Only the temporary run copy gets a hook. Every mutation must first reach
 // the unmodified successful comparison, then fail specifically in checkBooks.
-for(const scenario of ['range-limit','direct-collect-route-batch-refund-index-recovered','direct-collect-split','bridge-settled']) {
+for(const scenario of ['range-limit','direct-collect-route-batch-refund-index-recovered','direct-collect-split','bridge-settled','reward']) {
   test('private accounting guard '+scenario,t=>{
-    const fixture=source(t,scenario),w=workspace(t,scenario)
-    fs.writeFileSync(w.f('cache.enc'),fixture.initial)
-    w.run('node scripts/cache-crypt.mjs open')
+    const w=workspace(t,scenario), base=workspace(t,scenario)
+    const initial=scenario==='reward'?null:source(t,scenario).initial
+    for(const copy of [w,base]) {
+      if(!initial) copy.run('node test/acceptance/chain.mjs',{SEED:'1'})
+      else {
+        fs.writeFileSync(copy.f('cache.enc'),initial)
+        copy.run('node scripts/cache-crypt.mjs open')
+      }
+    }
     const hook=fs.readFileSync(w.f('diag/prepare.mjs'),'utf8').match(/checkBooks\(\{ [^\n]+? \}\)/)[0]
     fs.appendFileSync(w.f('src/run.mjs'),`
 import { checkBooks } from '../diag/books.mjs'
@@ -317,15 +323,92 @@ const negative=(name,mutate)=>{
 }
 negative('daily',rows=>{rows.find(x=>x.scope==='b').invested_usd+=999})
 negative('summary',rows=>{rows[0].fees_usd++})
+for(const field of ['gas_usd','gas_eth','aero_claimed','aero_pending','aero_drift_usd'])
+  negative('summary',rows=>{rows.find(r=>r.scope==='total')[field]+=999})
+for(const scope of ['total','a','b']) for(const step of ['market','rewards','fees','aero_drift','gas','residual'])
+  negative('attribution',rows=>{rows.find(r=>r.scope===scope && r.step===step).usd+=999})
+negative('attribution',rows=>rows.splice(2,0,rows[2]))
+for(const kind of ['收取手续费','取回本金','开仓','撤出流动性','领取奖励']) if(events.some(x=>x.kind===kind)) {
+  negative('events',rows=>rows.push(rows.find(x=>x.kind===kind)))
+  negative('events',rows=>{rows.find(x=>x.kind===kind).usd+=1})
+  negative('events',rows=>{rows.find(x=>x.kind===kind).detail+='1'})
+}
+if(process.env.SCENARIO==='reward') {
+  const claimed=walletData.a.rewards
+  guardAssert.equal(claimed.length,1)
+  guardAssert.equal(claimed[0].amount,5n*10n**18n)
+  claimed.push({...claimed[0]})
+  guardAssert.throws(validateBooks,/BOOKS/)
+  claimed.pop()
+  claimed[0].amount++
+  guardAssert.throws(validateBooks,/BOOKS/)
+  claimed[0].amount--
+}
+if(walletData.a.fees.length) {
+  const list=walletData.a.fees, old=list[0]
+  list.push({...old})
+  guardAssert.throws(validateBooks,/BOOKS/)
+  list.pop()
+  for(const field of ['hash','tokenId','chain','token1','pool','amount1']) {
+    list[0]={...old,[field]:field==='amount1'?old.amount1+1n:'wrong'}
+    guardAssert.throws(validateBooks,/BOOKS/)
+    list[0]=old
+  }
+  if(list.length>1) {
+    const other=list[1]
+    list[1]={...old}
+    guardAssert.throws(validateBooks,/BOOKS/)
+    list[1]=other
+  }
+}
+validateBooks()
 negative('daily',rows=>{rows[0].earn_aero_usd++})
 negative('flows',rows=>{rows.pop()})
-if(positions.length) negative('positions',rows=>{rows[0].fees_usd++})
+if(positions.length) {
+  for(const k of ['fees_usd','amount0','amount1','pending_aero']) negative('positions',rows=>{rows[0][k]++})
+  negative('positions',rows=>{rows[0].symbol1='wrong'})
+}
 fs.writeFileSync('checked-'+process.env.PHASE,'OK')
 `)
     for(const phase of ['safe','fresh']) {
-      const r=w.run('npm run update',{PHASE:phase,...(phase==='fresh'?{AERO_FRESH:'1'}:{})})
+      const options={PHASE:phase,...(phase==='fresh'?{AERO_FRESH:'1'}:{})}
+      base.run('npm run update',options)
+      const r=w.run('npm run update',options)
       assert.equal(r.stderr,'')
+      assert.deepEqual(Object.keys(w.tree('out')).sort(),reports.map(k=>k+'.json'))
+      assert.deepEqual(w.tree('out'),base.tree('out'))
       assert.equal(w.read('checked-'+phase).toString(),'OK')
     }
   })
 }
+
+test('rejected fee, attribution and gas writes preserve all seven hourly files and encrypted views',t=>{
+  const scenario='range-limit',fixture=source(t,scenario),w=workspace(t,scenario)
+  fs.writeFileSync(w.f('cache.enc'),fixture.initial)
+  w.run('node scripts/cache-crypt.mjs open')
+  const hook=fs.readFileSync(w.f('diag/prepare.mjs'),'utf8').match(/checkBooks\(\{ [^\n]+? \}\)/)[0]
+  const file=w.f('src/run.mjs')
+  const sourceText=fs.readFileSync(file,'utf8')+`
+import {checkBooks} from '../diag/books.mjs'
+try { ${hook} } catch {fs.writeFileSync('rejected','BOOKS_FAILED'); throw Error('invalid')}
+`
+  fs.writeFileSync(file,sourceText)
+  w.run('npm run update',{PHASE:'safe'})
+  w.run('npm run build:site')
+  const old=w.tree('out'),views=w.tree('public/data'),cache=w.tree('data/cache')
+  assert.deepEqual(Object.keys(old).sort(),reports.map(k=>k+'.json'))
+  for(const [location,mutation] of [
+    ['// Cumulative figures','walletData.a.fees.push({...walletData.a.fees[0]})'],
+    ["writeJson(path.join(OUT, 'attribution.json')","attribution.find(x=>x.scope==='total' && x.step==='fees').usd+=999"],
+    ["writeJson(path.join(OUT, 'summary.json')","summary.find(x=>x.scope==='total').gas_usd+=999"],
+  ]){
+    assert.equal(sourceText.split(location).length,2)
+    fs.writeFileSync(file,sourceText.replace(location,mutation+'\n'+location))
+    w.run('npm run update',{PHASE:'fresh',AERO_FRESH:'1'},true)
+    assert.equal(w.read('rejected').toString(),'BOOKS_FAILED')
+    fs.unlinkSync(w.f('rejected'))
+    assert.deepEqual(w.tree('out'),old)
+    assert.deepEqual(w.tree('public/data'),views)
+    assert.deepEqual(w.tree('data/cache'),cache)
+  }
+})

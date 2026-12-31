@@ -9,6 +9,9 @@ gid=$(id -g)
 args=(--rm -i --pull=never --network none --cap-drop ALL --security-opt no-new-privileges
   --user "$uid:$gid" --log-driver none --read-only --pids-limit 64 --memory 3g --memory-swap 3g --ulimit core=0
   --tmpfs "/work:rw,noexec,nosuid,nodev,size=768m,uid=$uid,gid=$gid,mode=700" --workdir /work --env TMPDIR=/work)
+if [[ -n ${PAIR_DIR-} && ( "$1" == open || "$1" == full ) ]]; then
+  args+=(--cidfile "$PAIR_DIR/$1.cid")
+fi
 case "$1" in
   full|full-test)
     args+=(--mount "type=bind,source=$2,target=/relay,readonly")

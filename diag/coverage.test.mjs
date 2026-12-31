@@ -46,3 +46,24 @@ test('projected bridge payment cannot survive a failed or contradicted receipt',
     {logs:[{logIndex:3,transactionIndex:1}]},{logs:[{logIndex:3,removed:true}]},
     {logs:[{logIndex:3},{logIndex:3}]}]) assert.throws(()=>verify(change),/RECEIPT/)
 })
+
+test('inert shell requires the reviewed activation, exact cache and private full verdict',async()=>{
+  const {spawnSync}=await import('node:child_process')
+  const template=fs.readFileSync('diag/once.yml.in','utf8')
+  assert.match(template,/on:\n  push:\n    branches: \[dev-paired-__ONCE__\]\n\npermissions: \{\}/)
+  assert.match(template,/github.event.created && !github.event.deleted && !github.event.forced/)
+  assert.match(template,/github.run_number == '1' && github.run_attempt == '1'/)
+  assert.doesNotMatch(template,/workflow_dispatch|cache\/save|upload-artifact|secrets\.(?!AERO_CONFIG)/)
+  assert.equal(template.match(/secrets\.AERO_CONFIG/g).length,1)
+  assert.equal(template.match(/outputs.cache-matched-key == '__CACHE__'/g).length,2)
+  assert.match(template,/timeout-minutes: 15[\s\S]*diag\/verify-full.sh[\s\S]*timeout-minutes: 20[\s\S]*secrets\.AERO_CONFIG/)
+  assert.match(template,/if: always\(\)[\s\S]*docker rm -f/)
+  const normalize=template.match(/case "\$verdict" in [^\n]+ esac/)[0]
+  const accept=template.match(/\[\[ "\$verdict" == ISOLATED_FULL_OK \]\]/)[0]
+  for(const sample of ['ISOLATED_FULL_OK','SOURCE_REPLAY_OK','SYNTHETIC_FULL_OK','ISOLATED_FULL_OK\n',
+    'BOOKS_FAILED','', '::error::injected']) {
+    const r=spawnSync('bash',['-c',normalize+'\necho "$verdict"\n'+accept],{env:{verdict:filter(sample)},encoding:'utf8'})
+    assert.equal(r.status,sample==='ISOLATED_FULL_OK'?0:1)
+    assert.doesNotMatch(r.stdout,/SYNTHETIC|SOURCE|injected/)
+  }
+})

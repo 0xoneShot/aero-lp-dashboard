@@ -65,7 +65,7 @@ if (sourceVerdict !== 'COVERED') globalThis.stopProof(sourceVerdict)
 globalThis.proofCut({heads, head, cutoff})
 `+run.slice(prefix.length)+`
 import { checkBooks } from '../diag/books.mjs'
-try { checkBooks({ owedBooks, ext, startBase, CHAINS, WALLETS, ALL_TOKENS, snaps, prices, ledger, walletData, blocks, days, cutoff, openingBlock, head, OUT }) } catch { globalThis.stopProof("BOOKS_FAILED") }
+try { checkBooks({ state, pairSaved, codeCache, WETH, owedBooks, ext, startBase, CHAINS, WALLETS, ALL_TOKENS, snaps, prices, ledger, walletData, blocks, days, cutoff, openingBlock, head, OUT }) } catch { globalThis.stopProof("BOOKS_FAILED") }
 globalThis.proofDone()
 `)
 fs.copyFileSync('src/update.mjs',app+'/src/update.mjs')
