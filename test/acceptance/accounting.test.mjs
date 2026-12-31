@@ -149,6 +149,30 @@ test('public hourly diagnostics distinguish route gates without exposing the rec
   }
 })
 
+test('public hourly diagnostics separate identical mixed failures without accepting any of them', (t) => {
+  const { run } = rows(t, 'normal')
+  const prefix = 'EVENT_SET lib/collect.mjs#linkDirectCollects role=MIXED family=MIXED multiple=true unknown=true funds=true constraint=MIXED_UNKNOWN'
+  for (const [variant, detail] of [
+    ['batch-stake', 'primary=LIQUIDITY context=CL_PAIR'],
+    // The same shape can coexist with an independent payment. It must
+    // never confer permission to settle or reveal the other wallet.
+    ['batch-stake-extra', 'primary=LIQUIDITY context=CL_PAIR'],
+    ['batch-stake-unmapped', 'primary=LIQUIDITY context=CL_PARTIAL'],
+    ['batch-topup', 'primary=LIQUIDITY context=POOL_MINT'],
+    ['mixed-wrap', 'primary=WRAP context=UNKNOWN'],
+    ['mixed-swap', 'primary=POOL_SWAP context=UNKNOWN'],
+  ]) {
+    const scenario = 'direct-collect-route-' + variant
+    run.rejectNext(scenario, {
+      hourly: true, reason: /unverified direct collect/, diagnostic: prefix + ' ' + detail,
+    })
+    for (const mode of ['fresh', 'safe']) {
+      assert.ok(run.hit(mode + '-' + scenario + '-receipt-proof'))
+      assert.ok(!run.hit(mode + '-' + scenario + '-batch-proof'))
+    }
+  }
+})
+
 test('public hourly diagnostics distinguish mixed extra families and preserve every report', (t) => {
   const { run } = rows(t, 'normal')
   for (const [variant, gate, detail] of [
