@@ -34,20 +34,19 @@ jobs:
           git checkout -q --detach "$parent"
           [[ '__ONCE__' =~ ^[a-z0-9-]+$ ]]
           git show "$GITHUB_SHA:.github/workflows/paired-__ONCE__.yml" |
-            cmp - <(sed "s/__[O]NCE__/__ONCE__/g;s/__[P]ARENT__/$parent/g;s/__[C]ACHE__/__CACHE__/g;s/__[B]ROWSER__/__BROWSER__/g" diag/once.yml.in)
+            cmp - <(sed "s/__[O]NCE__/__ONCE__/g;s/__[P]ARENT__/$parent/g;s/__[C]ACHE__/__CACHE__/g" diag/once.yml.in)
           git show "$GITHUB_SHA:test/acceptance/branches.test.mjs" |
             cmp - <(sed "/'quick.yml':/i\    'paired-__ONCE__.yml': ['  push:', '    branches: [dev-paired-__ONCE__]']," test/acceptance/branches.test.mjs)
           runtime=$(find "$RUNNER_TOOL_CACHE/node" -path '*/24.*/x64/bin/node' -type f | sort -V | tail -1)
           [[ -x "$runtime" ]]
           export PATH="$(dirname "$runtime"):$PATH"
           echo "$(dirname "$runtime")" >> "$GITHUB_PATH"
+          unset NODE_PATH NODE_OPTIONS
           npm ci --ignore-scripts --no-audit --no-fund
-          browser=/usr/lib/chromium/chromium
-          [[ -x "$browser" ]] || browser=/opt/google/chrome/chrome
-          [[ -x "$browser" && '__BROWSER__' =~ ^[a-f0-9]{64}$ ]]
-          printf '%s  %s\n' '__BROWSER__' "$browser" | sha256sum --check --status
-          node -e "for(const p of ['playwright','playwright-core'])if(require(p+'/package.json').version!=='1.62.1')process.exit(1)"
-          bash diag/verify-full.sh
+          archives=$(mktemp -d)
+          trap 'rm -rf -- "$archives"' EXIT
+          bash diag/browser.sh "$archives"
+          AERO_BROWSER_DIR="$archives" bash diag/verify-full.sh
           mkdir -m 700 "$RUNNER_TEMP/paired"
           echo "until=$(( $(date +%s) + 1200 ))" >> "$GITHUB_OUTPUT"
 
