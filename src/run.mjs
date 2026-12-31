@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { client, clientOf, pmap } from '../lib/rpc.mjs'
 import { scan } from '../lib/scan.mjs'
+import { reconcileBalances, reconcileEvent } from '../lib/reconcile.mjs'
 import { buildLedger, isExternal, owedPrincipal, positionsAt, gaugesAt, accountKind } from '../lib/ledger.mjs'
 import { escrowByAsset } from '../lib/orders.mjs'
 import { matchCrossChain } from '../lib/crosschain.mjs'
@@ -154,6 +155,9 @@ for (const x of Object.values(ext)) {
 // it is trimmed in place.
 const scanned = [state, ...Object.values(ext).map((x) => x.state)]
 const waiting = WALLETS.filter((w) => scanned.some((st) => !st.wallets[w.key] || st.wallets[w.key].behind))
+// Never silently shrink a configured portfolio. Added addresses still join only
+// after their independent catch-up, with the existing hourly fallback.
+if (waiting.some((w) => !w.extra)) throw new Error('Transfer reconciliation unavailable: incomplete wallet scan')
 for (const w of waiting) WALLETS.splice(WALLETS.indexOf(w), 1)
 if (waiting.length) log(`not caught up yet, left out this run: ${waiting.map((w) => w.key).join(', ')}`)
 const BASE_KEYS = BASE_WALLETS.map((w) => w.key).filter((k) => WALLETS.some((w) => w.key === k))
@@ -337,7 +341,7 @@ for (const x of Object.values(ext)) {
   await timeline.ensure([...toBase.values()])
   for (const w of WALLETS) {
     for (const e of L[w.key].events) Object.assign(e, { chain: c.key, chainBlock: e.block, block: toBase.get(e.block) })
-    for (const m of L[w.key].escrow) Object.assign(m, { chainBlock: m.block, block: toBase.get(m.block) })
+    for (const m of L[w.key].escrow) Object.assign(m, { chain: c.key, chainBlock: m.block, block: toBase.get(m.block) })
     for (const y of L[w.key].warnings) Object.assign(y, { chain: c.key, chainBlock: y.block, block: toBase.get(y.block) })
     for (const p of L[w.key].positions) p.chain = c.key
   }
@@ -402,6 +406,10 @@ for (const d of days) if (d !== today) dayEnds.set(d, await timeline.dayEndBlock
 const dayBlock = (d) => (d === today ? head : dayEnds.get(d))
 timeline.save()
 const blocks = [openingBlock, ...days.map(dayBlock)]
+// The configured scan may begin during an otherwise quiet first day.
+// Observe the scan boundary too, so a change in the unscanned gap is visible.
+const balanceBlocks = SCAN_FROM_BLOCK > openingBlock && SCAN_FROM_BLOCK <= head
+  ? [...new Set([...blocks, SCAN_FROM_BLOCK])] : blocks
 
 const snapCache = readJson(SNAP_CACHE, {})
 // Those of an address no longer tracked go: nothing reads them again (a new address gets a new key).
@@ -428,7 +436,7 @@ for (const x of Object.values(ext)) {
 try {
   for (const w of WALLETS) {
     snaps[w.key] = {}
-    await pmap(blocks, 3, async (b) => {
+    await pmap(balanceBlocks, 3, async (b) => {
       // Only the positions alive at b are read and make up the key, so opening a new position does not
       // send every finished day back to the chain.
       const positions = positionsAt(ledger[w.key].positions, b)
@@ -451,7 +459,7 @@ try {
       await pmap([...new Set([c.scanFromBlock, ...x.at.values()])], 3, async (b) => {
         const positions = positionsAt(all, b)
         const left = gaugesAt(all, b).filter((g) => !positions.some((p) => p.gauges.includes(g)))
-        const key = [SNAP_VERSION, c.key, cKey, ...positions.map((p) => `${p.npm}:${p.tokenId}:${p.gauges.join('+')}`).sort(), ...(left.length ? [`deferred:${left.join('+')}`] : [])].join(',')
+        const key = [SNAP_VERSION, c.key, cKey, ...(c.nativeToken ? ['native-raw'] : []), ...positions.map((p) => `${p.npm}:${p.tokenId}:${p.gauges.join('+')}`).sort(), ...(left.length ? [`deferred:${left.join('+')}`] : [])].join(',')
         const cached = snapCache[`${c.key}:${w.key}:${b}`]
         if (cached && cached.posKey === key) { x.snaps[w.key][b] = reviveSnap(structuredClone(cached.snap)); return }
         const s = await snapshot(w, positions, b, left, c)
@@ -463,6 +471,16 @@ try {
 } finally {
   // Kept even when a read failed, so the next run carries on from there instead of starting over.
   writeJson(SNAP_CACHE, snapCache)
+}
+// Reconcile while each chain still has its own balances and local block
+// numbers. Never cancel a shortfall with another wallet, chain or day.
+for (const w of WALLETS) {
+  const check = (chain, scanState, snapshots, moments) => reconcileBalances({
+    wallet: w, chain, state: stateFor(scanState, w.extra ? WALLETS : BASE_READY),
+    events: ledger[w.key].events, snapshots, blocks: moments,
+  })
+  check(CHAINS.base, state, snaps[w.key], balanceBlocks)
+  for (const x of Object.values(ext)) check(x.chain, x.state, x.snaps[w.key], [x.chain.scanFromBlock, ...x.at.values()])
 }
 // One snapshot per wallet and moment for every chain: another chain's balances (its native ETH adding
 // to ETH) and positions join Base's, each position keeping its chain and that chain's block; `parts`
@@ -612,8 +630,15 @@ for (const w of WALLETS) {
   }
 
   const rewards = [], fees = [], gas = [], aeroOut = [], lpEvents = [], flagged = [], nftFlows = []
+  const ordersByTx = new Map()
+  for (const m of L.escrow) if (!m.crossChain) {
+    const key = (m.chain ?? 'base') + ':' + m.hash
+    if (!ordersByTx.has(key)) ordersByTx.set(key, [])
+    ordersByTx.get(key).push(m)
+  }
   for (const e of ev) {
     const p = prices[e.block]
+    const flowStart = flows.length, feeStart = fees.length, lpStart = lpEvents.length
     for (const g of e.legs) {
       if (isExternal(g.cls)) flows.push({ block: e.block, ts: e.ts, asset: g.asset, amount: g.amount, usd: valueOf(g.asset, g.amount, p), kind: g.cls, bridge: e.bridge, hash: e.hash, cp: g.cp, chain: e.chain, ...(g.overridden ? { forced: true } : {}) })
     }
@@ -639,13 +664,19 @@ for (const w of WALLETS) {
     for (const r of e.rewards) rewards.push({ block: e.block, ts: e.ts, hash: e.hash, tokenId: r.tokenId, amount: r.amount, recipient: r.recipient })
     for (const f of e.fees) {
       const pair = await pairOf(e.chain, f.npm, f.tokenId, e.chainBlock)
-      fees.push({ block: e.block, ts: e.ts, hash: e.hash, tokenId: f.tokenId, token0: pair.token0, token1: pair.token1, amount0: f.amount0, amount1: f.amount1, chain: e.chain })
+      fees.push({ block: e.block, ts: e.ts, hash: e.hash, tokenId: f.tokenId, token0: pair.token0, token1: pair.token1, pool: pair.pool, amount0: f.amount0, amount1: f.amount1, chain: e.chain })
     }
     if (e.gas) gas.push({ block: e.block, wei: e.gas, token: chainOf(e.chain).gasToken ?? 'eth' }) // Arc pays gas in USDC (18 decimals)
     for (const x of e.lp) {
       const pair = await pairOf(e.chain, x.npm, x.tokenId, e.chainBlock)
       lpEvents.push({ ...x, ...pair, block: e.block, chainBlock: e.chainBlock, ts: e.ts, hash: e.hash, usd: valueOf(pair.token0, x.amount0, p) + valueOf(pair.token1, x.amount1, p), chain: e.chain })
     }
+    const owed = []
+    for (const o of e.owed) owed.push({ ...o, ...await pairOf(e.chain, o.npm, o.tokenId, e.chainBlock) })
+    reconcileEvent(e, {
+      wallet: w, chain: chainOf(e.chain), flows: flows.slice(flowStart), liquidity: lpEvents.slice(lpStart),
+      fees: fees.slice(feeStart), owed, orders: ordersByTx.get(e.chain + ':' + e.hash) ?? [],
+    })
   }
 
   // Check per block: moves inside the strategy should roughly net to zero once liquidity added or

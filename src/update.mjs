@@ -41,6 +41,7 @@ import { EXTRA_WALLETS, PAUSED_WALLETS, CHAINS } from '../lib/config.mjs'
 import { readHealth, writeHealth, recordRun } from '../lib/requests.mjs'
 import { leaveAsFound } from '../lib/fresh.mjs'
 import { VERSION as SCAN_VERSION } from '../lib/scan.mjs'
+import { ReconciliationError } from '../lib/reconcile.mjs'
 
 const log = (...a) => console.log('[update]', ...a)
 const started = performance.timeOrigin
@@ -71,9 +72,47 @@ if (!CHILD && FRESH) end(await freshPass().catch((e) => { if (!HUSH) console.err
 else if (!CHILD && EXTRA_WALLETS.length) end(await withFallback())
 else await here()
 
+// The pipeline replaces files by rename. Holding read descriptors retains
+// their prior contents without copying entire histories on successful runs.
+async function withCheckpoint(files, run, reject) {
+  const before = new Map()
+  let restore = false
+  try {
+    for (const file of files) before.set(file, fs.existsSync(file) ? fs.openSync(file, 'r') : null)
+    try {
+      const result = await run()
+      restore = reject(null, result)
+      return result
+    } catch (error) {
+      restore = reject(error)
+      throw error
+    }
+  } finally {
+    try {
+      if (restore) for (const [file, fd] of before) {
+        if (fd == null) fs.rmSync(file, { force: true })
+        else {
+          fs.writeFileSync(file + '.tmp', fs.readFileSync(fd))
+          fs.renameSync(file + '.tmp', file)
+        }
+      }
+    } finally {
+      for (const fd of before.values()) if (fd != null) fs.closeSync(fd)
+    }
+  }
+}
+
+// An hourly job saves scan progress even on failure. Re-read a rejected
+// range on the next run. Keep ordinary partial progress on timeouts.
+function runPipeline() {
+  if (FRESH) return import(PIPELINE)
+  const files = [...Object.values(CHAINS).map((c) => c.files.scan), 'data/cache/snapshots.json']
+  return withCheckpoint(files, () => import(PIPELINE), (error) => error instanceof ReconciliationError)
+}
+
 async function here() {
   try {
-    await import(PIPELINE)
+    await runPipeline()
     // Done: calls given up on (a request still being retried) do not keep it waiting.
     end(0)
   } catch (e) {
@@ -84,7 +123,8 @@ async function here() {
     // parent says that it failed).
     if (HUSH) return end(1)
     if (PUBLIC_LOG || EXTRA_WALLETS.length || PAUSED_WALLETS.length) {
-      console.error(quiet(text).split('\n').slice(0, 12).join('\n'))
+      if (PUBLIC_LOG && e instanceof ReconciliationError) console.error('Accounting unavailable: transfer reconciliation failed')
+      else console.error(quiet(text).split('\n').slice(0, 12).join('\n'))
       if (!FRESH) {
         try {
           fs.mkdirSync(path.resolve('data/cache'), { recursive: true })
@@ -143,7 +183,14 @@ function caughtUp() {
 // The fresh pass, with the caches left as they were before it (lib/fresh.mjs). One that fails (and did not
 // run out of time) is tried once more from the same kept caches: a node a block behind the others, seconds
 // from the latest block, is the likeliest reason, and gone a moment later.
-async function freshPass() {
+function freshPass() {
+  // A scan recheck can fail after run.mjs has written its candidate files.
+  // Keep the last good dataset if the pass ends without a verified candidate.
+  const files = ['summary', 'daily', 'attribution', 'positions', 'holdings', 'events', 'flows'].map((name) => 'out/' + name + '.json')
+  return withCheckpoint(files, tryFresh, (error, code) => Boolean(error) || code !== 0)
+}
+
+async function tryFresh() {
   const dir = path.resolve('data/cache')
   // Every chain's scan as the hourly pass keeps it now: without one there is nothing to start from, and
   // another version's, or one whose first scan never finished, would be read anew by every fresh pass

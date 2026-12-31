@@ -20,11 +20,12 @@ export function replay(t, scenario = 'normal') {
   const file = (name) => path.join(cwd, name)
   const json = (name) => JSON.parse(fs.readFileSync(file(name), 'utf8'))
   const options = structuredClone(config)
-  if (scenario === 'midnight') {
+  if (scenario === 'midnight' || scenario === 'offset-days') {
     options.startDay = '2027-01-01'
     options.scanFromBlock -= 43200
     options.chains.op = { scanFromBlock: 500, startTs: 1798818200 }
   }
+  if (scenario === 'quiet') options.scanFromBlock += 10
   const env = { AERO_CONFIG: JSON.stringify(options), TMPDIR: cwd }
   const chain = new URL('./chain.mjs', import.meta.url)
   const offline = { ...env, SCENARIO: scenario, NODE_OPTIONS: '--import=' + chain.href }
@@ -37,9 +38,10 @@ export function replay(t, scenario = 'normal') {
   assert.equal(run(['-e', ''], { ...offline, SEED: '1' }).status, 0, 'synthetic scan setup')
   const cache = () => Object.fromEntries(fs.readdirSync(file('data/cache')).map((f) => [f, fs.readFileSync(file('data/cache/' + f))]))
   const before = cache()
-  const result = run([here('src/update.mjs')], {
-    ...offline, AERO_FRESH: '1', GITHUB_ACTIONS: 'true', AERO_TEST_CHECK: here('test/invariants.test.mjs'),
+  const fresh = (vars) => run([here('src/update.mjs')], {
+    ...vars, AERO_FRESH: '1', GITHUB_ACTIONS: 'true', AERO_TEST_CHECK: here('test/invariants.test.mjs'),
   })
+  const result = fresh(offline)
   assert.deepEqual(cache(), before, 'fresh reads must leave every safe cache byte unchanged')
   assert.equal(result.stderr, '')
   assert.ok([0, 1].includes(result.status))
@@ -56,5 +58,40 @@ export function replay(t, scenario = 'normal') {
     assert.equal(run([here('scripts/build-site.mjs')], env).status, 0)
     return file('public')
   }
-  return { ok, build, json, hit: (name) => fs.existsSync(file(name)) }
+  // Simulate the next refresh in the same installation. An invalid attempt
+  // must leave the complete last good output available to the site builder.
+  function rejectNext(next, { hourly = false } = {}) {
+    assert.ok(ok)
+    const out = () => Object.fromEntries(fs.readdirSync(file('out')).map((f) => [f, fs.readFileSync(file('out/' + f))]))
+    const previous = out()
+    const vars = { ...offline, SCENARIO: next }
+    assert.equal(run(['-e', ''], { ...vars, SEED: '1' }).status, 0)
+    const saved = cache()
+    const attempt = fresh(vars)
+    assert.equal(attempt.status, 1)
+    assert.equal(attempt.stderr, '')
+    assert.equal(attempt.stdout, '[update] the fresh pass failed: once more\n[update] the fresh pass failed: nothing of it is published\n')
+    assert.deepEqual(out(), previous)
+    assert.deepEqual(cache(), saved)
+    if (hourly) {
+      const hourlyPass = run([here('src/update.mjs')], { ...vars, GITHUB_ACTIONS: 'true' })
+      assert.equal(hourlyPass.status, 1)
+      assert.match(hourlyPass.stderr, /Accounting unavailable: transfer reconciliation failed/)
+      assert.doesNotMatch(hourlyPass.stderr, /wallet balance does not match|ambiguous payment|one-sided internal/)
+      assert.match(json('data/cache/last-error.json').text, /wallet balance does not match recorded movements/)
+      assert.deepEqual(out(), previous)
+      const kept = cache()
+      for (const key of Object.keys(saved).filter((k) => k.startsWith('scan'))) assert.deepEqual(kept[key], saved[key])
+      assert.deepEqual(kept['snapshots.json'], saved['snapshots.json'])
+    }
+  }
+  // Independently check why the pass failed. The public fresh log must not
+  // distinguish these causes. The diagnostic child still runs in scratch.
+  function rejectedFor(reason) {
+    assert.equal(ok, false)
+    const child = run([here('src/update.mjs')], { ...offline, AERO_FRESH: '1', AERO_UPDATE_CHILD: '1' })
+    assert.equal(child.status, 1)
+    assert.ok(child.stderr.includes('Transfer reconciliation') && child.stderr.includes(reason), 'wrong rejection reason')
+  }
+  return { ok, build, json, rejectNext, rejectedFor, hit: (name) => fs.existsSync(file(name)) }
 }

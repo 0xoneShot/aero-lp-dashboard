@@ -12,7 +12,7 @@ globalThis.fetch = async (_, init) => {
   return Response.json({ id: 1, jsonrpc: '2.0', result: [] })
 }
 
-const { CHAINS, WALLETS, USDC, WETH, ZERO, PRICE, BTC_FEED } = await import('../../lib/config.mjs')
+const { CHAINS, WALLETS, USDC, WETH, AERO, ZERO, PRICE, BTC_FEED } = await import('../../lib/config.mjs')
 const { clientOf } = await import('../../lib/rpc.mjs')
 const { TOPIC } = await import('../../lib/abi.mjs')
 const { VERSION } = await import('../../lib/scan.mjs')
@@ -36,6 +36,10 @@ const now = Date.now, start = now()
 Date.now = () => (cutoff + 37) * 1000 + (now() - start)
 const pool = '0x' + 'c'.repeat(40), sender = '0x' + 'd'.repeat(40)
 const npm = Object.keys(CHAINS.base.npms)[0]
+const gauge = '0x' + 'f'.repeat(40)
+const staked = scenario === 'accrued'
+const swaps = ['swap', 'mixed-swap', 'routed-swap'].includes(scenario)
+const noTx = scenario === 'quiet' || scenario === 'empty'
 const token = (chain, symbol) => Object.keys(chain.tokens).find((k) => chain.tokens[k].symbol === symbol)
 const opUsd = token(CHAINS.op, 'USDC'), btc = token(CHAINS.base, 'cbBTC')
 const wbtc = token(CHAINS.base, 'WBTC'), wbtcFeed = CHAINS.base.tokens[wbtc].price
@@ -64,12 +68,28 @@ if (process.env.SEED) {
   }
   for (const c of Object.values(CHAINS)) {
     const txs = []
-    if (c.key === 'base') {
-      if (scenario !== 'omit-deposit') txs.push(tx(base - 100, sender, USDC, [send(USDC, sender, a, 200_000000)]))
+    if (c.key === 'base' && !noTx) {
+      if (!['omit-deposit', 'mixed-lp'].includes(scenario)) txs.push(tx(base - 100, sender, USDC, [send(USDC, sender, a, 200_000000)]))
+      if (scenario === 'withdraw') txs.push(tx(base - 25, a, USDC, [send(USDC, a, sender, 125_000000)]))
+      if (scenario === 'between') txs.push(tx(base - 25, a, USDC, [send(USDC, a, b, 125_000000)]))
+      if (scenario === 'reward') txs.push(tx(base - 25, a, gauge, [
+        { address: gauge, topics: [TOPIC.DeferredEmissionsClaimed, hex(a), hex(a)], data: hex(5n * 10n ** 18n) },
+        send(AERO, ZERO, a, 5n * 10n ** 18n),
+      ]))
+      if (swaps) txs.push(tx(base - 25, a, pool, [
+        send(WETH, a, scenario === 'routed-swap' ? Object.keys(CHAINS.base.strategy)[0] : pool, 10n ** 18n),
+        send(USDC, pool, a, 2500_000000),
+        send(USDC, scenario === 'swap' ? pool : sender, a, 20_000000),
+      ]))
       txs.push(tx(base - 50, a, npm, [
+        ...(scenario === 'mixed-lp' ? [send(USDC, sender, a, 200_000000)] : []),
         btcLp ? send(wbtc, a, pool, 1_00000000) : send(USDC, a, pool, 500_000000),
         { address: npm, topics: [TOPIC.Transfer, hex(ZERO), hex(a), hex(1)], data: '0x' },
         { address: npm, topics: [TOPIC.IncreaseLiquidityV3, hex(1)], data: hex(liquidity, btcLp ? 1_00000000 : 0, btcLp ? 0 : 500_000000, 0, 0) },
+        ...(staked ? [
+          { address: npm, topics: [TOPIC.Transfer, hex(a), hex(gauge), hex(1)], data: '0x' },
+          { address: gauge, topics: [TOPIC.GaugeDeposit, hex(a), hex(a), hex(1)], data: '0x' },
+        ] : []),
       ]))
     }
     if (bridge && ['base', 'op'].includes(c.key)) {
@@ -91,8 +111,9 @@ if (process.env.SEED) {
       const eth = String(c.key === 'base' && address === b ? 10n ** 18n : 0n)
       wallets[key] = { address, nonce: c.key === 'base' && address === a ? 1 : 0, eth, openingEth: eth, openingBlock: c.scanFromBlock }
     }
+    if (scenario === 'partial' && c.key === 'op') wallets.a.behind = { cursor: c.scanFromBlock }
     fs.writeFileSync(c.files.scan, JSON.stringify({
-      version: VERSION, scannedTo: safe[c.key] - (c.safeLag ?? 0), wallets, txs: Object.fromEntries(txs.map((x) => [x.hash, x])),
+      version: VERSION, scannedTo: safe[c.key] - (c.safeLag ?? 0) - (scenario === 'omit-deposit' && c.key === 'eth' ? 1 : 0), wallets, txs: Object.fromEntries(txs.map((x) => [x.hash, x])),
     }))
   }
 }
@@ -107,7 +128,10 @@ for (const c of Object.values(CHAINS)) {
       return { number: BigInt(n), timestamp: BigInt(ts) }
     },
     async getTransactionCount() { return 0 },
-    async getCode() { return '0x' },
+    async getCode({ address }) {
+      if (address === gauge) return '0x363d3d373d3d3d363d73' + Object.keys(CHAINS.base.gaugeImpls)[0].slice(2) + '0'.repeat(30)
+      return '0x'
+    },
     async getBalance({ address, blockNumber }) {
       if (k === 'arc' && address === a && blockNumber === 87401n) hit('last-at-cutoff')
       if (k === 'eth' && address === a && blockNumber === 4600n && process.argv[1]?.endsWith('invariants.test.mjs')) {
@@ -124,7 +148,19 @@ for (const c of Object.values(CHAINS)) {
       const n = Number(blockNumber)
       switch (functionName) {
         case 'balanceOf':
+          if (args[0] === b && k === 'base' && address === USDC && scenario === 'between' && n >= base - 25) return 125_000000n
           if (args[0] !== a) return 0n
+          if (scenario === 'omit-op' && k === 'op' && address === opUsd && n === 22600) return 1n
+          if (k === 'base') {
+            if (address === USDC) {
+              if (noTx) return scenario === 'empty' ? 0n : 800_000000n
+              if (scenario === 'offset-days' && n >= base - 21701 && n < base - 21501) return 1000_000000n
+              if (['withdraw', 'omit-withdraw', 'between'].includes(scenario) && n >= base - 25) return 375_000000n
+              if (swaps && n >= base - 25) return 3020_000000n
+            }
+            if (address === WETH && swaps && n < base - 25) return 10n ** 18n
+            if (address === AERO && scenario === 'reward' && n >= base - 25) return 5n * 10n ** 18n
+          }
           if (bridge && k === 'base' && address === USDC && n >= base - 20) return 400_000000n
           if (bridge && k === 'op' && address === opUsd && n >= bridge) return 99_000000n
           if (scenario === 'outgoing' && k === 'op' && address === opUsd && n < 22605) return 91_000000n
@@ -132,10 +168,13 @@ for (const c of Object.values(CHAINS)) {
           if (btcLp && k === 'base' && address === USDC && n >= base - 50) return 1000_000000n
           if (k === 'base' && address === USDC) return n < base - 100 ? 800_000000n : n < base - 50 ? 1000_000000n : 500_000000n
           if (k === 'op' && address === opUsd && arrival && n >= arrival) return 91_000000n
-          if (k === 'base' && address === btc && ['priced', 'missing', 'opening', 'recovered', 'zero-quote', 'negative', 'nonfinite'].includes(scenario)) return 1_00000000n
+          if (k === 'base' && address === btc && ['priced', 'rising', 'missing', 'opening', 'recovered', 'zero-quote', 'negative', 'nonfinite'].includes(scenario)) return 1_00000000n
           return 0n
         case 'allPoolsLength': return 0n
-        case 'ownerOf': return a
+        case 'ownerOf': return staked ? gauge : a
+        case 'stakedContains': return true
+        case 'deferredEmissions': return 0n
+        case 'earned': return 5n * 10n ** 18n
         case 'positions':
           if (btcLp) return [0n, ZERO, wbtc, USDC, 100, 64000, 66000, liquidity]
           return [0n, ZERO, scenario.startsWith('fees-') ? wbtc : WETH, USDC, 100, -204000, -202000, liquidity]
@@ -147,6 +186,7 @@ for (const c of Object.values(CHAINS)) {
           if (scenario === 'no-aero' && n === base) { hit('no-aero'); return [0n, 0n] }
           return [10n ** 18n, 1_000000n]
         case 'latestRoundData':
+          if (scenario === 'rising' && 'feed:' + address === BTC_FEED && n === base) return [1n, 62000_00000000n]
           if ('feed:' + address === BTC_FEED && n === base && ['missing', 'zero-quote', 'negative', 'nonfinite', 'unused'].includes(scenario)) {
             hit('missing')
             if (scenario === 'nonfinite') return [1n, Infinity]

@@ -44,13 +44,20 @@ test('opening $800 + deposit $200, $500 moved to LP, $7 fees still uncollected',
   assert.equal(daily.a.idle_day_usd, 0)
 })
 
-// A missing transfer in an otherwise valid scan can survive balance and curve checks.
-// Use the same outside expectation even when summary and daily agree with one another.
-test('reject a dropped deposit and compare the public artifacts for both histories', async (t) => {
-  const good = rows(t, 'normal'), bad = rows(t, 'omit-deposit')
-  assert.equal(bad.summary.a.pnl_usd, 207)
-  assert.throws(() => amounts(bad.summary.a, 1000, 1007), /net capital/)
+test('a dropped deposit cannot replace the last good output or advance the hourly scan', (t) => {
+  const good = rows(t, 'normal')
+  good.run.rejectNext('omit-deposit', { hourly: true })
+  amounts(good.run.json('out/summary.json').find((r) => r.scope === 'a'), 1000, 1007)
+  // Even a self-consistent old result is wrong if capital is understated.
+  const wrong = { ...good.summary.a, invested_usd: good.summary.a.invested_usd - 200 }
+  wrong.pnl_usd = wrong.value_usd - wrong.invested_usd
+  assert.equal(wrong.pnl_usd, 207)
+  assert.throws(() => amounts(wrong, 1000, 1007), /net capital/)
+})
 
+test('one more legitimate transfer does not change public artifacts or view isolation', async (t) => {
+  const good = rows(t, 'normal'), more = rows(t, 'withdraw')
+  amounts(more.summary.a, 875, 882)
   async function published({ run, summary, daily }) {
     const root = run.build(), sizes = {}
     for (const [list, scopes] of [[[a], ['a']], [[b], ['b']], [[a, b], ['a', 'b', 'total']]]) {
@@ -64,7 +71,7 @@ test('reject a dropped deposit and compare the public artifacts for both histori
     assert.deepEqual(fs.readdirSync(path.join(root, 'data')).sort(), Object.keys(sizes).sort())
     return sizes
   }
-  assert.deepEqual(await published(good), await published(bad), 'one transfer leaked via view names or sizes')
+  assert.deepEqual(await published(good), await published(more), 'one transfer leaked via view names or sizes')
 })
 
 for (const [scenario, marker] of [['stale', 'stale'], ['no-aero', 'no-aero'], ['reorg', 'rechecked']]) {
@@ -81,8 +88,11 @@ test('OP deposit exactly at cutoff counts as capital', (t) => {
 })
 
 test('one cbBTC with a valid quote stays in both opening capital and assets', (t) => {
-  const { daily, summary } = rows(t, 'priced')
+  const { daily, summary, run } = rows(t, 'priced')
   assert.equal(summary.a.btc_pool_compare.pools[0].tvl_usd, 62500)
+  // A later failed recheck happens after the pipeline wrote a new candidate.
+  run.rejectNext('reorg')
+  amounts(run.json('out/summary.json').find((r) => r.scope === 'a'), 61000, 61007)
   for (const data of [daily, summary]) amounts(data.a, 61000, 61007)
 })
 
@@ -172,5 +182,54 @@ for (const settled of [false, true]) {
     assert.deepEqual(events.map((e) => e.kind), settled ? ['跨链转入', '跨链转出'] : ['跨链转出'])
     const transit = run.json('out/holdings.json').filter((r) => r.place === '挂单或跨链途中')
     assert.deepEqual(transit.map((r) => r.value_usd), settled ? [] : [100])
+  })
+}
+
+for (const [scenario, reason] of Object.entries({
+  'omit-deposit': 'wallet balance', 'omit-withdraw': 'wallet balance', 'omit-op': 'wallet balance',
+  'offset-days': 'wallet balance', partial: 'incomplete wallet scan', 'mixed-lp': 'one-sided internal',
+  'mixed-swap': 'ambiguous payment', 'routed-swap': 'ambiguous payment',
+})) {
+  test(scenario + ': incomplete or ambiguous evidence must not produce an accounting result', (t) => {
+    const run = replay(t, scenario)
+    assert.equal(run.ok, false)
+    for (const name of ['summary', 'daily', 'attribution', 'positions', 'holdings', 'events', 'flows']) {
+      assert.equal(run.hit('out/' + name + '.json'), false)
+    }
+    assert.throws(() => run.build(), /never build a failed pass/)
+    run.rejectedFor(reason)
+  })
+}
+
+test('a payment to another tracked wallet cancels only in the combined view', (t) => {
+  const { summary } = rows(t, 'between')
+  amounts(summary.a, 875, 882)
+  assert.equal(summary.b.invested_usd, 2625)
+  assert.equal(summary.b.pnl_usd, 0)
+  amounts(summary.total, 3500, 3507)
+})
+
+test('an empty wallet has a zero summary and no invented first day', (t) => {
+  const run = replay(t, 'empty')
+  assert.ok(run.ok && run.hit('rechecked'))
+  const r = run.json('out/summary.json').find((s) => s.scope === 'a')
+  assert.deepEqual([r.invested_usd, r.value_usd, r.pnl_usd, r.earn_total_usd], [0, 0, 0, 0])
+  assert.equal(run.json('out/daily.json').some((s) => s.scope === 'a'), false)
+})
+
+// Independent expectations. No inference of transfers from changes in NAV.
+for (const [scenario, invested, value, gain, earned] of [
+  ['quiet', 800, 800, 0, 0],
+  ['reward', 1000, 1012, 12, 12], ['accrued', 1000, 1005, 5, 5],
+  ['rising', 61000, 63007, 2007, 7], ['swap', 3500, 3527, 27, 7],
+]) {
+  test(scenario + ': preserve capital, profit and income separately', (t) => {
+    const { daily, summary } = rows(t, scenario)
+    for (const r of [daily.a, summary.a]) assert.deepEqual([r.invested_usd, r.value_usd, r.pnl_usd], [invested, value, gain])
+    assert.equal(summary.a.earn_total_usd, earned)
+    if (scenario === 'accrued') {
+      assert.equal(summary.a.aero_pending, 5)
+      assert.equal(summary.a.fees_unclaimed_usd, 0)
+    }
   })
 }
