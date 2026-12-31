@@ -28,6 +28,7 @@ test('only main can trigger refresh by push, quick and tick require dispatch', (
   const expected = {
     'quick.yml': [dispatch],
     'refresh.yml': ['  schedule:', '  push:', '    branches: [main]', dispatch],
+    'source-52999682802.yml': ['  push:', '    branches: [dev-source-52999682802-once]'],
     'tick.yml': [dispatch],
   }
   const files = fs.readdirSync(dir).filter((name) => /\.ya?ml$/i.test(name)).sort()
