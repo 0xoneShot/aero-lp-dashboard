@@ -159,13 +159,79 @@ test('financial families retain the funds flag through mixed gates, unknowns and
   for (const [role, family, gate, log] of movements) {
     assert.equal(await label([log, log], observed(held), gate),
       'role=' + role + ' family=' + family + ' multiple=false unknown=false funds=true constraint=SINGLE_KNOWN')
-    const mixed = 'role=MIXED family=MIXED multiple=true unknown=true funds=true constraint=MIXED_UNKNOWN'
+    const mixed = 'role=MIXED family=MIXED multiple=true unknown=true funds=true constraint=MIXED_UNKNOWN primary=' + family + ' context=UNKNOWN'
     assert.equal(await label([auth, unrecognized, log]), mixed)
     assert.equal(await label([log, auth, unrecognized, auth]), mixed)
   }
   assert.equal(await label([auth, auth], observed(held), 'EVENT_APPROVAL'),
     'role=MANAGER family=MANAGER_APPROVAL multiple=false unknown=false funds=false constraint=SINGLE_KNOWN')
   assert.equal(await label([unrecognized]), await label([unrecognized, { ...unrecognized, topics: [words(45)] }]))
+  const all = movements.map(([, , , log]) => log)
+  const expected = 'role=MIXED family=MIXED multiple=true unknown=true funds=true constraint=MIXED_UNKNOWN primary=LIQUIDITY context=UNKNOWN'
+  assert.equal(await label([...all, unrecognized]), expected)
+  assert.equal(await label([unrecognized, ...all.reverse(), unrecognized]), expected)
+  assert.equal(await label([auth, { ...all[0], address: other }, all.at(-1)]), expected.replace('context=UNKNOWN', 'context=ROLE_OR_ABI'))
+})
+
+test('malformed liquidity, price or tick fields cannot assert a financial family', async () => {
+  const increase = { address: manager, topics: [TOPIC.IncreaseLiquidityV3, words(9)] }
+  const swap = { address: pool, topics: [toEventSelector('Swap(address,address,int256,int256,uint160,uint128,int24)'), words(owner), words(other)] }
+  for (const [log, data] of [
+    [increase, words(1n << 128n, 0, 0, 1, 2)], [increase, words(1, 0, 0, 1, 1 << 23)],
+    [swap, words(1, 2, 1n << 160n, 4, 5)], [swap, words(1, 2, 3, 1n << 128n, 5)], [swap, words(1, 2, 3, 4, 1 << 23)],
+  ]) assert.match(await label([{ ...log, data }], observed(held), log === increase ? 'EVENT_POSITION' : 'EVENT_SET'),
+    /family=NONE multiple=false unknown=true funds=false constraint=ROLE_OR_ABI$/)
+})
+
+test('pool and gauge hints need the same position, order, custody and beneficiary even on rejected receipts', async () => {
+  const gauge = other
+  const poolMint = { address: pool, topics: [toEventSelector('Mint(address,address,int24,int24,uint128,uint256,uint256)'),
+    words(manager), words(10), words(20)], data: words(manager, 11, 3, 4) }
+  const nft = { address: manager, topics: [TOPIC.Transfer, words(0), words(router), words(9)], data: '0x' }
+  const increase = { address: manager, topics: [TOPIC.IncreaseLiquidityV3, words(9)], data: words(11, 3, 4, 10, 20) }
+  const permit = { address: manager, topics: [approval, words(router), words(gauge), words(9)], data: '0x' }
+  const clear = { ...permit, topics: [approval, words(router), words(0), words(9)] }
+  const move = { ...nft, topics: [TOPIC.Transfer, words(router), words(gauge), words(9)] }
+  const settle = { address: gauge, topics: [toEventSelector('GaugeSettled(uint256,uint256)')], data: words(12, 3) }
+  const deposit = { address: gauge, topics: [toEventSelector('Deposit(address,address,uint256,uint128)'),
+    words(router), words(recipient), words(9)], data: words(11) }
+  const before = [poolMint, nft, increase, permit], after = [clear, move, settle, deposit]
+  const holding = { ...held, staked: true, gauge, liquidity: 11n }
+  const statuses = new Map([[recipient, { 100: { block: 100, positions: [holding] } }]])
+  const hint = async (prefix, suffix, snapshots = statuses, gap = false) => {
+    const logs = [...prefix, paid, marker, claim, ...suffix, footer].map((l, i) =>
+      ({ ...l, blockNumber: 99n, logIndex: gap && i > 2 ? i + 1 : i }))
+    const proof = await verify({ logs, read: false, snapshots })
+    assert.deepEqual(proof, { gate: 'EVENT_SET' })
+    const message = ReconciliationError.diagnostic(new ReconciliationError('private-canary', proof.gate, proof))
+    const base = 'EVENT_SET lib/collect.mjs#linkDirectCollects role=MIXED family=MIXED multiple=true unknown=true funds=true constraint=MIXED_UNKNOWN primary=LIQUIDITY context='
+    assert.ok(message.startsWith(base))
+    return message.slice(base.length)
+  }
+  assert.equal(await hint(before, after), 'CL_PAIR')
+  assert.equal(await hint(before, [clear, move, deposit]), 'CL_PAIR')
+  assert.equal(await hint(before, []), 'POOL_MINT')
+  assert.equal(await hint([increase, permit], after), 'GAUGE_DEPOSIT')
+  assert.equal(await hint(before, after, statuses, true), 'ROLE_OR_ABI')
+  for (const changes of [{ gauge: router }, { staked: false }, { liquidity: 12n }]) {
+    const snapshot = { block: 100, positions: [{ ...holding, ...changes }] }
+    assert.equal(await hint(before, after, new Map([[recipient, { 100: snapshot }]])), 'CL_PARTIAL')
+  }
+  assert.equal(await hint(before, after, new Map([[owner, statuses.get(recipient)]])), 'CL_PARTIAL')
+  assert.equal(await hint(before, after, new Map([[recipient, { 98: { block: 98, positions: [holding] } }]])), 'CL_PARTIAL')
+  for (const bad of [
+    [...after, unrecognized], [...after, deposit], [clear, deposit, move], [move, clear, deposit],
+    [clear, move, { ...deposit, address: owner }], [clear, move, { ...deposit, data: words(12) }],
+    [clear, move, { ...deposit, topics: [...deposit.topics.slice(0, 3), words(8)] }],
+    [clear, move, { ...settle, address: router }, deposit], [clear, move, { ...settle, data: words(1, 2) }, deposit],
+  ]) assert.equal(await hint(before, bad), 'CL_PARTIAL')
+  for (const bad of [
+    [...before, nft], [...before, poolMint], [...before, increase], [nft, poolMint, increase, permit],
+    [{ ...poolMint, address: owner }, nft, increase, permit],
+    [{ ...poolMint, data: words(manager, 11, 4, 3) }, nft, increase, permit],
+    [{ ...poolMint, topics: [...poolMint.topics.slice(0, 3), words(21)] }, nft, increase, permit],
+    [poolMint, nft, { ...increase, topics: [TOPIC.IncreaseLiquidityV3, words(8)] }, permit],
+  ]) assert.equal(await hint(bad, after), 'CL_PARTIAL')
 })
 
 test('reject spoofed details and fail closed if classification itself fails', async () => {

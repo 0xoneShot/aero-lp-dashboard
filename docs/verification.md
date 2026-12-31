@@ -38,6 +38,18 @@
 
 范围限于引发拒绝的额外事件。常规付款和领取仍按原规则核验。`funds=false` 不能排除未知资金影响，授权类事件也不能据此放行。诊断不包含事件列表、数量或原始标识。
 
+### 混合资金事件
+
+只有 `family=MIXED`、`funds=true` 且 `unknown=true` 同时成立，才在原拒绝行附加两个固定字段。原来的多个已知类共用一个标签，既可能是授权伴随包装或兑换，也可能是加仓伴随池或质押事件。仅凭这组字段不能还原交易。
+
+- `primary` 按固定优先级取第一个命中的格式，依次为 `LIQUIDITY`、`POOL_SWAP`、`POOL_FEES`、`WRAP`。不按日志先后排序，不能排除其他资金事件。`CollectFees` 属于协议费用，不能计作仓位收益。
+- `context` 仅检查原未识别项与 Aero V3 仓位的关联。`POOL_MINT` 要求同一池的 Mint 与管理器的 IncreaseLiquidity 匹配，两者之间有该 NFT 的铸造或元数据标记。逐项对照管理器、刻度、流动性和两币原数。`GAUGE_DEPOSIT` 要求领取后清除授权、转交同一 NFT、记录质押，受益人、合约和流动性须匹配已有的领取后持仓快照。`CL_PAIR` 表示两段同时匹配且新 NFT 的接收者与质押调用者一致。质押时可另见该合约的 GaugeSettled 记账事件。
+- 仅部分匹配或另有未解释项时保留 `CL_PARTIAL`。有熟悉签名但无法核对来源、顺序、编码或仓位时保留 `ROLE_OR_ABI`，未识别时为 `UNKNOWN`。所有分支保留 `unknown=true` 和原拒绝结果。非规范的流动性、价格和刻度编码归入未知。
+
+合成回放对照了 [Base 池结算库](https://sourcify.dev/server/v2/contract/8453/0x1ad7a8703ebff81c0d753190938f228672ec7e42?fields=abi,sources,compilation)、[质押路由库](https://sourcify.dev/server/v2/contract/8453/0xe463e88df582c0b7a6d530f85c2c6954fb4f3c00?fields=abi,sources,compilation) 和 [CLGauge](https://sourcify.dev/server/v2/contract/8453/0x89e91a960154b1ed6c093039a8f0725ab67d14e0?fields=abi,sources,compilation)。建仓后质押时，Gauge 先调用领取，再接收 NFT。即使无可领金额，池与管理器仍可各发一次 Collect。已有仓位加仓也会出现 Mint，单靠它不能判断新建了仓位。
+
+这些提示仅来自拒绝时已有的回执与快照。核算仍须独立验证路由指令、工厂与合约、交易时点的所有权和受益人、全部付款与余额、逐币本金和费用。尤其要排除同笔外部收付，不能把质押结算当成用户到账。运行 `node --test --test-name-pattern='separate identical mixed' test/acceptance/accounting.test.mjs` 核对实际更新入口、公开输出和回退。
+
 ## 核验依据
 
 `test/acceptance/replay.mjs` 为每次回放创建临时目录和独立子进程。`chain.mjs` 提供四条链的合成扫描起点、区块、合约读数和时钟。实际执行 fresh 更新、记账、扫描不变量和成功后的曲线检查。成功与失败都比较缓存字节和公开输出。比较增减一笔合法转账前后三个加密视图的文件名、大小和解密范围。此检查只覆盖同一填充区间，不度量真实网络或运行时间泄露。
