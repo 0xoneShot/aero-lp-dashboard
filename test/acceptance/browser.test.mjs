@@ -32,7 +32,12 @@ async function serve(t, dir) {
 }
 
 test('decrypt, change scope, lose a view, switch wallets mid-refresh and age a live quote', { timeout: 60_000 }, async (t) => {
-  const run = replay(t)
+  // A credit 10 s beyond the displayed cutoff must not show as a $98 profit.
+  const run = replay(t, 'late')
+  assert.ok(run.hit('op-deposit'))
+  const recovered = replay(t, 'recovered')
+  assert.ok(recovered.hit('retried'))
+  const restored = recovered.build()
   const dir = run.build()
   const origin = await serve(t, dir)
   const browser = await chromium.launch({
@@ -58,6 +63,7 @@ test('decrypt, change scope, lose a view, switch wallets mid-refresh and age a l
     if ([a, b].some((addr) => request.includes(addr.slice(2)))) errors.push('address in request')
     if (url === single) {
       if (mode === 'missing') return route.fulfill({ status: 404 })
+      if (mode === 'recovered') return route.fulfill({ path: path.join(restored, 'data', path.basename(single)) })
       if (mode === 'swapped') return route.fulfill({ body: other, contentType: 'application/json' })
       if (mode === 'delay') { delayed.resolve(route); return }
     }
@@ -120,9 +126,11 @@ test('decrypt, change scope, lose a view, switch wallets mid-refresh and age a l
   await refresh()
   await at('#site-req').filter({ hasText: '这次更新没有生成' }).waitFor()
   await see('#k-pnl', '+$7.00')
-  mode = 'normal'
+  mode = 'recovered'
   await refresh()
   await at('#site-req').waitFor({ state: 'hidden' })
+  await see('#k-invested', '现值 $61,007，投入 $61,000')
+  await see('#k-pnl', '+$7.00')
 
   // Release the older response only after a different wallet is visible.
   mode = 'delay'

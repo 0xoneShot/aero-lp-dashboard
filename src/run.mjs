@@ -12,7 +12,7 @@ import { matchCrossChain } from '../lib/crosschain.mjs'
 import { usdCurve, amountsAtUsd, orderOf, openingDeposit } from '../lib/curve.mjs'
 import { hodlHeld, hodlEth } from '../lib/hodl.mjs'
 import { snapshot } from '../lib/snapshot.mjs'
-import { pricesAt, usdOf, savePrices } from '../lib/prices.mjs'
+import { pricesAt, usdOf, pricedUsd, savePrices } from '../lib/prices.mjs'
 import { samplePools, sampleBtcPools, readPoolCache, blockFinder, poolStats, stayShare, ethVol, ethBtcVol, rangeLoss, lineRun } from '../lib/pools.mjs'
 import { sampleStockPools, readStockCache, stockRows } from '../lib/stocks.mjs'
 import { switchTo } from '../lib/switch.mjs'
@@ -70,9 +70,16 @@ const feedCoin = (a) => { const t = ALL_TOKENS[a]; return t?.price.startsWith('f
 const cbEthBase = (a) => (a === CBETH && pNowCurve?.[CBETH_FEED] > 0 && pNowCurve?.eth > 0 ? { symbol: 'cbETH', ethRatio: pNowCurve[CBETH_FEED] / pNowCurve.eth } : null)
 const curveOf = (x) => usdCurve(x, { eth: ethLike, usd: usdLike, coin: feedCoin, base: cbEthBase })
 const chainOf = (key) => CHAINS[key ?? 'base']
-const valueOf = (asset, raw, prices) => (asset === 'ETH' ? units(raw, 18) * prices.eth : usdOf(asset, raw, prices) ?? 0)
-const r2 = (x) => Math.round(x * 100) / 100
-const r6 = (x) => Math.round(x * 1e6) / 1e6
+const valueOf = (asset, raw, prices) => usdOf(asset, raw, prices) ?? 0
+// JSON serializes non-finite numbers as null. Reject an overflow before a
+// rounded value can silently disappear from the dashboard.
+function rounded(x, scale) {
+  const result = Math.round(x * scale) / scale
+  if (!Number.isFinite(result)) throw new Error('non-finite accounting result')
+  return result
+}
+const r2 = (x) => rounded(x, 100)
+const r6 = (x) => rounded(x, 1e6)
 const sum = (xs, f = (x) => x) => xs.reduce((a, x) => a + f(x), 0)
 const cstTime = (ts) => new Date((ts + 8 * 3600) * 1000).toISOString().slice(0, 16).replace('T', ' ')
 const short = (a) => `${a.slice(0, 6)}…${a.slice(-4)}`
@@ -104,15 +111,11 @@ function reviveSnap(s) {
 const heads = {}
 for (const c of Object.values(CHAINS)) heads[c.key] = await headOf(clientOf(c), c, FRESH)
 const baseHead = heads.base
-const state = await scan({ head: baseHead })
+const baseScan = await scan({ head: baseHead })
 // Block times from the chain (lib/time.mjs): exact across a change of block time.
 const timeline = await createTimeline(client, baseHead, path.join('data', 'cache', 'timeline.json'))
-await timeline.ensure(Object.values(state.txs).map((t) => t.block))
 const tsOfBlock = timeline.tsOf
-// Every transaction takes its block's real time, whatever the cache recorded (a release before the
-// fix kept computing 2-second times).
-for (const t of Object.values(state.txs)) t.ts = tsOfBlock(t.block)
-log(`scanned to ${state.scannedTo}, ${tally(Object.keys(state.txs).length)} transactions`)
+log(`scanned to ${baseScan.scannedTo}, ${tally(Object.keys(baseScan.txs).length)} transactions`)
 
 // The other chains, each to its own head. Everything is valued at one moment on every chain, so
 // Base's head is held back to the earliest of their heads.
@@ -123,13 +126,27 @@ for (const c of Object.values(CHAINS).filter((x) => x.key !== 'base')) {
   const cl = clientOf(c), h = heads[c.key]
   const st = await scan({ head: h, chain: c })
   const tl = await createTimeline(cl, h, path.resolve(c.files.timeline), { formula: c.formulaTs })
-  await tl.ensure([c.scanFromBlock, ...Object.values(st.txs).map((t) => t.block)])
-  for (const t of Object.values(st.txs)) t.ts = tl.tsOf(t.block)
   ext[c.key] = { chain: c, client: cl, state: st, timeline: tl, head: h, headTs: tl.tsOf(h) }
   log(`${c.key}: scanned to ${st.scannedTo}, ${tally(Object.keys(st.txs).length)} transactions`)
 }
-let head = baseHead
-for (const x of Object.values(ext)) head = Math.min(head, await timeline.blockBefore(x.headTs + 1))
+// Scanning still advances to each chain's own head. Only the books stop at the
+// timestamp displayed on the page, which can precede the slowest tip by a Base block.
+// Cut before classification: mapping a later receipt onto Base first would clamp it
+// to Base's last block and could settle an in-flight bridge too soon.
+const earliest = Math.min(tsOfBlock(baseHead), ...Object.values(ext).map((x) => x.headTs))
+const head = await timeline.atCutoff(earliest)
+const cutoff = tsOfBlock(head)
+async function through(scanState, tl, block) {
+  const included = Object.entries(scanState.txs).filter(([, t]) => t.block <= block)
+  await tl.ensure(included.map(([, t]) => t.block))
+  // The actual timestamp supersedes estimates in older scans.
+  return { ...scanState, txs: Object.fromEntries(included.map(([hash, t]) => [hash, { ...t, ts: tl.tsOf(t.block) }])) }
+}
+const state = await through(baseScan, timeline, head)
+for (const x of Object.values(ext)) {
+  x.through = await x.timeline.atCutoff(cutoff)
+  x.state = await through(x.state, x.timeline, x.through)
+}
 
 // An address added on the page joins the datasets once every chain's scan has caught it up from the
 // start of tracking (lib/scan.mjs); until then it is left out of everything below, so a half-read wallet
@@ -309,7 +326,15 @@ for (const x of Object.values(ext)) {
   startBase[c.key] = (await timeline.blockBefore(c.startTs)) + 1
   await timeline.ensure([startBase[c.key]]) // its time is needed and not otherwise read once the search is kept
   const toBase = new Map()
-  for (const t of Object.values(x.state.txs)) if (!toBase.has(t.block)) toBase.set(t.block, Math.max(startBase[c.key], await timeline.blockBefore(t.ts + 1)))
+  for (const t of Object.values(x.state.txs)) {
+    if (toBase.has(t.block)) continue
+    // Use the latest Base price at the event, except across Beijing midnight:
+    // the first second of a new day must not change yesterday's closing books.
+    const at = await timeline.blockBefore(t.ts + 1)
+    const b = tsOfBlock(at) < cstDayStartTs(cstDay(t.ts)) ? at + 1 : at
+    toBase.set(t.block, Math.max(startBase[c.key], b))
+  }
+  await timeline.ensure([...toBase.values()])
   for (const w of WALLETS) {
     for (const e of L[w.key].events) Object.assign(e, { chain: c.key, chainBlock: e.block, block: toBase.get(e.block) })
     for (const m of L[w.key].escrow) Object.assign(m, { chainBlock: m.block, block: toBase.get(m.block) })
@@ -390,13 +415,13 @@ const snaps = {}
 let snapSaved = Date.now()
 const snapKeep = () => { if (Date.now() - snapSaved > 30_000) { snapSaved = Date.now(); writeJson(SNAP_CACHE, snapCache) } }
 const tokensKey = Object.keys(TOKENS).sort().join('+')
-// The other chains at the same moments from their start: their last block of each day, their head now,
+// The other chains at the same moments from their start: their last block of each day, their block at the cutoff,
 // and their start block, whose holdings count as money put in then.
 for (const x of Object.values(ext)) {
   x.at = new Map() // Base moment block -> the chain's block
   for (const d of days) {
     const b = dayBlock(d)
-    if (tsOfBlock(b) >= x.chain.startTs) x.at.set(b, d === today ? x.head : await x.timeline.dayEndBlock(d))
+    if (tsOfBlock(b) >= x.chain.startTs) x.at.set(b, d === today ? x.through : await x.timeline.dayEndBlock(d))
   }
   x.timeline.save()
 }
@@ -431,7 +456,7 @@ try {
         if (cached && cached.posKey === key) { x.snaps[w.key][b] = reviveSnap(structuredClone(cached.snap)); return }
         const s = await snapshot(w, positions, b, left, c)
         x.snaps[w.key][b] = s
-        if (b !== x.head) { snapCache[`${c.key}:${w.key}:${b}`] = { posKey: key, snap: JSON.parse(JSON.stringify(s, (k, v) => (typeof v === 'bigint' ? v.toString() : v))) }; snapKeep() }
+        if (b !== x.through) { snapCache[`${c.key}:${w.key}:${b}`] = { posKey: key, snap: JSON.parse(JSON.stringify(s, (k, v) => (typeof v === 'bigint' ? v.toString() : v))) }; snapKeep() }
       })
     }
   }
@@ -556,7 +581,7 @@ function valueSnapshot(s, p, key) {
     feeTok[x.token0] = (feeTok[x.token0] ?? 0n) + f0; feeTok[x.token1] = (feeTok[x.token1] ?? 0n) + f1
   }
   const pendingAero = units(s.positions.reduce((a, x) => a + x.pending, 0n) + s.deferred, 18)
-  const pending = pendingAero * (p.aero ?? 0)
+  const pending = pricedUsd(pendingAero, p.aero)
   const live = s.positions.filter((x) => x.liquidity > 0n)
   const range = !live.length ? 'none' : live.every((x) => x.inRange) ? 'in' : live.some((x) => x.inRange) ? 'part' : 'out'
   return { wallet, lp, fees, pending, pendingAero, total: wallet + lp + fees + pending, lpTokens: tokens, feeTok, owedUsd, lpEth, range }
@@ -747,7 +772,7 @@ function lpNetFlow(key, a, b) {
   let net = 0
   for (const x of D.lpEvents.filter(inR)) net += x.type === 'increase' ? x.usd : -x.usd
   for (const f of D.fees.filter(inR)) net -= valueOf(f.token0, f.amount0, prices[f.block]) + valueOf(f.token1, f.amount1, prices[f.block])
-  for (const r of D.rewards.filter(inR)) net -= units(r.amount, 18) * (prices[r.block].aero ?? 0)
+  for (const r of D.rewards.filter(inR)) net -= pricedUsd(units(r.amount, 18), prices[r.block].aero)
   for (const m of D.nftFlows.filter(inR)) net += m.dir === 'in' ? m.usd : -m.usd
   return net
 }
@@ -789,7 +814,7 @@ function ethCurve(keys) {
         if (isBtc(asset)) { btcFixedUnits += units(raw, decOf(asset)); btcFixedUsd += u }
       }
     }
-    fixedUsd += units(s.positions.reduce((a, x) => a + x.pending, 0n) + s.deferred, 18) * (pNowCurve.aero ?? 0)
+    fixedUsd += pricedUsd(units(s.positions.reduce((a, x) => a + x.pending, 0n) + s.deferred, 18), pNowCurve.aero)
     for (const x of s.positions) {
       // A WETH/USDC or WETH/cbBTC position in dollar terms, either token order (lib/curve.mjs); collect()
       // also pays owed principal and fees (extraEth, extraUsd).
@@ -862,8 +887,8 @@ for (const w of WALLETS) {
     const started = prev.value > 10 || (firstFlowDay[w.key] && firstFlowDay[w.key] <= d)
     const earnAero = cur.aeroAccrued - prev.aeroAccrued
     let feeUsd = 0
-    for (const t of new Set([...Object.keys(cur.feeAccrued), ...Object.keys(prev.feeAccrued)])) feeUsd += usdOf(t, (cur.feeAccrued[t] ?? 0n) - (prev.feeAccrued[t] ?? 0n), cur.p) ?? 0
-    const earnAeroUsd = earnAero * (cur.p.aero ?? 0)
+    for (const t of new Set([...Object.keys(cur.feeAccrued), ...Object.keys(prev.feeAccrued)])) feeUsd += valueOf(t, (cur.feeAccrued[t] ?? 0n) - (prev.feeAccrued[t] ?? 0n), cur.p)
+    const earnAeroUsd = pricedUsd(earnAero, cur.p.aero)
     cum += earnAeroUsd + feeUsd
     if (started) {
       const value = r2(cur.value), invested = r2(cur.c.invested), hodl = r2(cur.hodl), allEth = r2(cur.ethHodlUsd)
@@ -1037,14 +1062,14 @@ const toCheck = (keys) => {
 const unpricedSymbols = {}, unpricedHeld = new Set() // `${walletKey}:${chain}:${address}`
 for (const t of unpricedOf(WALLETS.map((w) => w.key))) {
   const c = chainOf(t.chain)
-  unpricedSymbols[t.address] = await clientOf(c).readContract({ address: t.address, abi: erc20Abi, functionName: 'symbol', blockNumber: BigInt(c.key === 'base' ? head : ext[c.key].head) }).catch(() => null)
+  unpricedSymbols[t.address] = await clientOf(c).readContract({ address: t.address, abi: erc20Abi, functionName: 'symbol', blockNumber: BigInt(c.key === 'base' ? head : ext[c.key].through) }).catch(() => null)
 }
 for (const w of WALLETS) {
   const pos = snaps[w.key][head].positions
   for (const t of unpricedOf([w.key])) {
     const inPos = pos.some((x) => (x.chain ?? 'base') === t.chain && ((x.token0 === t.address && (x.liquidity > 0n || x.fees0 > 0n)) || (x.token1 === t.address && (x.liquidity > 0n || x.fees1 > 0n))))
     if (inPos) { unpricedHeld.add(`${w.key}:${t.chain}:${t.address}`); continue }
-    const c = chainOf(t.chain), bn = BigInt(c.key === 'base' ? head : ext[c.key].head)
+    const c = chainOf(t.chain), bn = BigInt(c.key === 'base' ? head : ext[c.key].through)
     const bal = await clientOf(c).readContract({ address: t.address, abi: erc20Abi, functionName: 'balanceOf', args: [w.address], blockNumber: bn }).catch(() => null)
     // Conservative: if the balance read fails, treat the token as still held.
     if (bal == null || bal > 0n) unpricedHeld.add(`${w.key}:${t.chain}:${t.address}`)
@@ -1203,8 +1228,6 @@ function btcPoolCompare(keys, valueUsd) {
   const spreadLineAt = (t) => { const l = lineAt(t); return l == null ? null : l + REENTER.spread }
   const run = (days, mode) => { const x = lineRun(days, mode, lineAt, asOf); return x && { side: x.side, since: x.since * 1000, at_least: x.atLeast } }
   const spreadRun = (days, mode) => { const x = lineRun(days, mode, spreadLineAt, asOf); return x && { side: x.side, since: x.since * 1000, at_least: x.atLeast } }
-  const btcUsd = pNow[BTC_FEED] ?? pNow['feed:0xccadc697c55bbb68dc5bcdf8d3cbe83cdd4e071e'] ?? 0
-  const cbethUsd = pNow[CBETH_FEED] ?? pNow.eth
   const pools = Object.entries(btcPoolCache.pools).map(([k, e]) => {
     const mine = inPool.get(k)
     const opts = { myUsd: Math.max(0, myUsd), inStakedUsd: mine?.staked ?? 0, inPoolUsd: mine?.all ?? 0, nowTs: asOf }
@@ -1216,14 +1239,19 @@ function btcPoolCompare(keys, valueUsd) {
     const ageH = st.last ? Math.max(0, Math.floor((nowTs - st.last.ts) / 3600)) : null
     const staked = (x) => ({ ...Object.fromEntries(Object.entries(x.staked).map(([f, v]) => [f, stopped ? null : rate(v)])), recent: stopped ? null : rate(x.recent.staked), now: stopped ? null : rate(x.now?.staked) })
     const fee = (x) => ({ ...Object.fromEntries(Object.entries(x.fee).map(([f, v]) => [f, rate(v)])), recent: rate(x.recent.fee), now: rate(x.now?.fee) })
-    const baseUsd = e.baseSymbol === 'cbETH' ? cbethUsd : pNow.eth
+    // A comparison pool can hold a coin absent from the wallet. Leave its
+    // TVL unavailable if a required quote is missing, without blocking the books.
+    const baseUsd = e.baseSymbol === 'cbETH' ? pNow[CBETH_FEED] : pNow.eth
+    const base = units(e.tvl.weth, 18), quote = units(e.tvl.quote, e.quoteDecimals ?? 8)
+    const tvl = (base !== 0 && baseUsd == null) || (quote !== 0 && btcUsdNow == null)
+      ? null : r2(pricedUsd(base, baseUsd) + pricedUsd(quote, btcUsdNow))
     const label = e.baseSymbol ? `${e.baseSymbol}/${e.quoteSymbol} CL${e.tickSpacing}` : `${e.quoteSymbol} CL${e.tickSpacing}`
     return {
       chain: e.chain, chain_label: ch?.label ?? e.chain, label, quote_symbol: e.quoteSymbol,
       ...(e.baseSymbol ? { base_symbol: e.baseSymbol } : {}),
       tick_spacing: e.tickSpacing,
       pool_address: e.address, invert: !e.wethFirst, here: mine ? (mine.staked > 0 ? 'staked' : 'unstaked') : null,
-      tvl_usd: r2(units(e.tvl.weth, 18) * baseUsd + units(e.tvl.quote, e.quoteDecimals ?? 8) * btcUsd), staked_share: rate(st.last?.stakedShare), missing_hours: e.missing ?? null,
+      tvl_usd: tvl, staked_share: rate(st.last?.stakedShare), missing_hours: e.missing ?? null,
       days: st.days, last_sample: st.last ? cstTime(st.last.ts) : null, age_h: ageH, stale: ageH == null || ageH > 3, stopped, in_range_72h: rate(stayShare(e, ratio, { nowTs: asOf })),
       staked: staked(st), fee: fee(st),
       fixed: { staked: staked(fx), fee: fee(fx), in_range_72h: rate(stayShare(e, BTC_COMPARE_RATIO, { nowTs: asOf })),
@@ -1298,7 +1326,7 @@ for (const sc of SCOPES) {
   const pnl = r2(value - invested)
   // What the earned AERO is worth now (held or unclaimed at today's price, sold or sent at the price
   // then) against what it was worth when earned.
-  const aeroNow = (n.aeroHeld + n.pendingAero - units(n.c.aeroInUnits, 18)) * (pNow.aero ?? 0) + n.c.aeroOutUsd
+  const aeroNow = pricedUsd(n.aeroHeld + n.pendingAero - units(n.c.aeroInUnits, 18), pNow.aero) + n.c.aeroOutUsd
   const pools = poolCompare(sc.wallets, value)
   const btcPools = btcPoolCompare(sc.wallets, value)
   const costFrom = sc.added ? COST_FROM[sc.key] ?? null : null
@@ -1317,7 +1345,7 @@ for (const sc of SCOPES) {
     // Counted from the days, as rewards_usd is: AERO already unclaimed when a chain's tracking started
     // was money put in, not earned.
     aero_earned: r6(sum(rows, (r) => r.earn_aero)), aero_claimed: r6(units(n.c.claimed, 18)), aero_pending: r6(n.pendingAero), aero_held: r6(n.aeroHeld),
-    aero_unsold_usd: r2((n.aeroHeld + n.pendingAero) * (pNow.aero ?? 0)), aero_drift_usd: r2(aeroNow - rewards),
+    aero_unsold_usd: r2(pricedUsd(n.aeroHeld + n.pendingAero, pNow.aero)), aero_drift_usd: r2(aeroNow - rewards),
     today_usd: last?.partial ? last.earn_usd : null, yesterday_usd: (last?.partial ? prevRow : last)?.earn_usd ?? null,
     apr_days: finished.length, earn_7d_usd: r2(earnN), apr_7d: twLp > 0 ? r6((earnN / twLp) * 365) : null,
     lp_usd: last?.lp_usd ?? r2(n.lp), wallet_usd: last?.wallet_usd ?? r2(n.wallet), pending_usd: r2(n.pending), fees_unclaimed_usd: r2(n.feesNow),
@@ -1371,7 +1399,7 @@ for (const w of WALLETS) {
       range_low: c?.quote ? sig8(c.quote.low) : r2(c ? c.low : priceAtTick(x.tickLower, d0, d1)), range_high: c?.quote ? sig8(c.quote.high) : r2(c ? c.high : priceAtTick(x.tickUpper, d0, d1)), price: c?.quote ? sig8(c.quote.pool) : r2(c ? c.pool : priceFromSqrt(x.sqrtP, d0, d1)),
       amount0: r6(units(a0, d0)), symbol0: symOf(x.token0), amount1: r6(units(a1, d1)), symbol1: symOf(x.token1),
       value_usd: r2(valueOf(x.token0, a0, pNow) + valueOf(x.token1, a1, pNow)),
-      pending_aero: r6(pending), pending_usd: r2(pending * (pNow.aero ?? 0)),
+      pending_aero: r6(pending), pending_usd: r2(pricedUsd(pending, pNow.aero)),
       fees_usd: r2(valueOf(x.token0, x.fees0 - o0, pNow) + valueOf(x.token1, x.fees1 - o1, pNow)),
       ...positionCost(w.key, x),
     })
@@ -1390,7 +1418,7 @@ for (const w of WALLETS) {
   for (const [asset, raw] of Object.entries(lp)) if (raw > 0n) holdings.push({ scope: w.key, scope_label: w.label, place: 'LP 仓位', asset: symOf(asset), amount: r6(units(raw, decOf(asset))), value_usd: r2(valueOf(asset, raw, pNow)) })
   for (const [ck, part] of Object.entries(s.parts ?? { base: s })) {
     const units18 = units(part.positions.reduce((a, x) => a + x.pending, 0n) + part.deferred, 18)
-    if (units18 > 0) holdings.push({ scope: w.key, scope_label: w.label, place: ck === 'base' ? '待领奖励' : `待领奖励（${chainOf(ck).label}）`, asset: symOf(chainOf(ck).rewardToken), amount: r6(units18), value_usd: r2(units18 * (pNow.aero ?? 0)) })
+    if (units18 > 0) holdings.push({ scope: w.key, scope_label: w.label, place: ck === 'base' ? '待领奖励' : `待领奖励（${chainOf(ck).label}）`, asset: symOf(chainOf(ck).rewardToken), amount: r6(units18), value_usd: r2(pricedUsd(units18, pNow.aero)) })
   }
 }
 

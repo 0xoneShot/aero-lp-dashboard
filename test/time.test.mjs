@@ -94,3 +94,25 @@ test('times placed past the change are found once and kept for the next run', as
   assert.equal(c.calls.n, 1) // only the head
   for (const b of got) assert.equal(again.tsOf(b), tsAt(b))
 })
+
+test('a moving cutoff includes every same-second block without growing the saved timeline', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'timeline-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = path.join(dir, 'timeline.json')
+  const head = FORK + 500_000
+  for (const formula of [formulaTs, null]) {
+    const client = fakeClient(), timeline = await createTimeline(client, head, file, { formula })
+    client.calls.n = 0
+    for (const dt of [0, 1, 7, 3, -1, 51, 99999, 100000, 100001]) {
+      const cutoff = tsAt(head) - dt
+      const at = await timeline.atCutoff(cutoff)
+      assert.equal(at, Math.min(head, lastBefore(cutoff + 1, head)))
+      assert.ok(timeline.tsOf(at) <= cutoff)
+      if (dt === 1) assert.ok(client.calls.n <= 3)
+    }
+    timeline.save()
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'))
+    assert.deepEqual(saved.before, {})
+    assert.deepEqual(saved.ts, {})
+  }
+})

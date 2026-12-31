@@ -19,7 +19,13 @@ export function replay(t, scenario = 'normal') {
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }))
   const file = (name) => path.join(cwd, name)
   const json = (name) => JSON.parse(fs.readFileSync(file(name), 'utf8'))
-  const env = { AERO_CONFIG: JSON.stringify(config), TMPDIR: cwd }
+  const options = structuredClone(config)
+  if (scenario === 'midnight') {
+    options.startDay = '2027-01-01'
+    options.scanFromBlock -= 43200
+    options.chains.op = { scanFromBlock: 500, startTs: 1798818200 }
+  }
+  const env = { AERO_CONFIG: JSON.stringify(options), TMPDIR: cwd }
   const chain = new URL('./chain.mjs', import.meta.url)
   const offline = { ...env, SCENARIO: scenario, NODE_OPTIONS: '--import=' + chain.href }
   function run(args, vars) {

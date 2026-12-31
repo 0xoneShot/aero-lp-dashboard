@@ -82,6 +82,7 @@ test('OP deposit exactly at cutoff counts as capital', (t) => {
 
 test('one cbBTC with a valid quote stays in both opening capital and assets', (t) => {
   const { daily, summary } = rows(t, 'priced')
+  assert.equal(summary.a.btc_pool_compare.pools[0].tvl_usd, 62500)
   for (const data of [daily, summary]) amounts(data.a, 61000, 61007)
 })
 
@@ -90,15 +91,86 @@ test('OP deposit ten seconds after cutoff must not inflate profit', (t) => {
   for (const data of [daily, summary]) amounts(data.a, 1000, 1007)
 })
 
-test('missing current cbBTC feed must not silently erase a held coin', (t) => {
-  const run = replay(t, 'missing')
-  assert.ok(run.hit('missing'))
-  if (!run.ok) return // A rejected fresh pass is safe.
-  for (const name of ['daily', 'summary']) {
-    const row = run.json('out/' + name + '.json').find((r) => r.scope === 'a')
-    assert.equal(row.invested_usd, 61000)
-    // With no replacement quote, both numbers must be unavailable.
-    assert.equal(row.pnl_usd, null, 'cannot report a numeric loss without a quote')
-    assert.equal(row.value_usd, null)
+for (const [scenario, marker] of [
+  ['missing', 'missing'], ['zero-quote', 'missing'], ['negative', 'missing'], ['nonfinite', 'missing'],
+  ['fees-missing', 'missing-wbtc'], ['lp-wbtc-missing', 'missing-wbtc'], ['opening', 'retried'],
+]) {
+  test(scenario + ': unusable required quote stops the pass before writing any accounting output', (t) => {
+    const run = replay(t, scenario)
+    assert.ok(run.hit(marker), 'the faulty source was exercised')
+    assert.equal(run.ok, false)
+    assert.equal(run.hit('out/summary.json'), false)
+    assert.equal(run.hit('out/daily.json'), false)
+  })
+}
+
+test('a historical null is retried and the recovered price values opening capital', (t) => {
+  const { summary, daily, run } = rows(t, 'recovered')
+  assert.ok(run.hit('retried'))
+  for (const data of [daily, summary]) amounts(data.a, 61000, 61007)
+})
+
+test('missing BTC with zero wallet units leaves pool TVL unavailable and wallet figures valid', (t) => {
+  const { summary, run } = rows(t, 'unused')
+  assert.ok(run.hit('missing') && run.hit('missing-wbtc'))
+  amounts(summary.a, 1000, 1007)
+  assert.equal(summary.a.btc_usd, null)
+  assert.equal(summary.a.btc_pool_compare.pools[0].tvl_usd, null)
+})
+
+test('one WBTC moves from opening balance into the LP at $60,000 without creating profit', (t) => {
+  const { daily, summary } = rows(t, 'lp-wbtc-priced')
+  for (const data of [daily, summary]) {
+    amounts(data.a, 61000, 61007)
+    assert.equal(data.a.lp_usd, 60000)
+    assert.equal(data.a.wallet_usd, 1000)
   }
 })
+
+test('uncollected fees include 0.001 WBTC at $60,000 and 7 USDC', (t) => {
+  const { summary, daily } = rows(t, 'fees-priced')
+  assert.equal(daily.a.earn_fee_usd, 67)
+  assert.equal(summary.a.fees_unclaimed_usd, 67)
+  assert.equal(summary.a.value_usd, 1067)
+})
+
+test('on a slower Base tip a future OP withdrawal affects neither assets nor capital', (t) => {
+  const run = replay(t, 'outgoing')
+  assert.ok(run.ok && run.hit('rechecked'))
+  const summary = run.json('out/summary.json').find((s) => s.scope === 'a')
+  assert.equal(summary.as_of, '2027-01-02T03:59:59.000Z')
+  amounts(summary, 1091, 1098)
+  assert.equal(run.json('out/events.json').some((e) => e.chain === 'op'), false)
+})
+
+test('when the earliest tip falls between Base blocks, the displayed Base time wins', (t) => {
+  const { summary, run } = rows(t, 'off-grid')
+  assert.ok(run.hit('op-deposit') && run.hit('last-at-cutoff'))
+  amounts(summary.a, 1000, 1007)
+})
+
+test('a midnight deposit belongs to the new Beijing day even between Base blocks', (t) => {
+  const run = replay(t, 'midnight')
+  assert.ok(run.ok && run.hit('op-deposit'))
+  const days = run.json('out/daily.json').filter((d) => d.scope === 'a')
+  assert.deepEqual(days.map((d) => [d.day, d.invested_usd, d.value_usd, d.pnl_day_usd]), [
+    ['2027-01-01', 800, 800, 0], ['2027-01-02', 1091, 1098, 7],
+  ])
+})
+
+for (const settled of [false, true]) {
+  test(settled ? 'bridge arrival: charge only the $1 fee' : 'Base slowest: leave the full $100 in transit', (t) => {
+    const run = replay(t, settled ? 'bridge-settled' : 'bridge-pending')
+    assert.ok(run.ok && run.hit('rechecked'))
+    const day = run.json('out/daily.json').find((r) => r.scope === 'a')
+    assert.equal(day.lp_pnl_day_usd, 7)
+    assert.equal(day.wallet_usd, settled ? 499 : 500)
+    assert.equal(day.invested_usd, 1000)
+    assert.equal(day.value_usd, settled ? 1006 : 1007)
+    assert.equal(day.pnl_usd, settled ? 6 : 7)
+    const events = run.json('out/events.json').filter((e) => e.kind.startsWith('跨链'))
+    assert.deepEqual(events.map((e) => e.kind), settled ? ['跨链转入', '跨链转出'] : ['跨链转出'])
+    const transit = run.json('out/holdings.json').filter((r) => r.place === '挂单或跨链途中')
+    assert.deepEqual(transit.map((r) => r.value_usd), settled ? [] : [100])
+  })
+}
