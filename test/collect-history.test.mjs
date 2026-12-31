@@ -17,13 +17,14 @@ const tx = (block, index, ...logs) => ({
 })
 const proofError = { message: 'Transfer reconciliation failed: unverified position history' }
 
-function fixture({ sameBlock = false, burned = false, mixed = false, through = 110, exit } = {}) {
+function fixture({ sameBlock = false, laterClaim = false, burned = false, mixed = false, through = 110, exit } = {}) {
   const mint = tx(100, 0, movement(0, owner), change(TOPIC.IncreaseLiquidity, 50, 0, 500))
   const decrease = tx(sameBlock ? 102 : 101, 0, change(TOPIC.DecreaseLiquidity, 10, 0, 100))
   const receipt = tx(102, 3, change(TOPIC.Collect, recipient, 0, 107))
   const history = [mint, decrease]
   if (mixed) history.push(tx(102, 1, movement(owner, recipient)), tx(102, 2, movement(recipient, owner)))
   history.push(receipt)
+  if (laterClaim) history.push(tx(102, 4, change(TOPIC.Collect, recipient, 0, 93)))
   if (exit) history.push(tx(105, 0, movement(owner, gauge), ...(exit === 'stake' ? [{
     address: gauge, topics: [TOPIC.GaugeDeposit, hex(owner), hex(owner), hex(9)], data: hex(40),
   }] : [])))
@@ -76,7 +77,7 @@ function fixture({ sameBlock = false, burned = false, mixed = false, through = 1
         if (functionName === 'deferredEmissions') return 2n
         if (functionName === 'stakedContains') return address === gauge && args[0] === owner && args[1] === 9n && block === BigInt(through)
         const held = block < decrease.block ? 50n : 40n
-        const owed = block >= decrease.block && block < receipt.block ? 103n : 0n // includes 3 accrued fees
+        const owed = block >= decrease.block && block < receipt.block ? (laterClaim ? 200n : 103n) : 0n
         return [0n, owner, token0, token1, 100, -100, 100, held, 0n, 0n, 0n, owed]
       },
     },
@@ -84,7 +85,7 @@ function fixture({ sameBlock = false, burned = false, mixed = false, through = 1
   source.snapshots = new Map([...source.closing].map(([address, s]) => [address, { [through]: s }]))
   source.positionDebt = new WeakMap(source.closing.get(owner).positions.map((x) => [x, [0n, 0n]]))
   const verify = collectHistory(source)
-  const run = () => verify({ receipt, tokenId: '9', owner, event, pair })
+  const run = (route) => verify({ receipt, tokenId: '9', owner, event, pair, route, routeBlock: route && hex(receipt.block) })
   return { run, source, event, archive, rows, requests, states }
 }
 
@@ -99,6 +100,14 @@ test('use chain-local transaction order and validate both endpoints and the cuto
   }
   // A round trip in the settlement block is invisible at both endpoints.
   await assert.rejects(fixture({ mixed: true }).run(), proofError)
+})
+
+test('a later collection in the same block cannot erase the first batch cap', async () => {
+  // Booked debt of 200 includes 100 principal. The first payment of 107
+  // leaves only fees. A second transaction clears them before the block ends.
+  const claim = (cap) => fixture({ laterClaim: true }).run({ terms: { limits: [0n, cap], all: false } })
+  await claim(107n)
+  await assert.rejects(claim(108n), proofError)
 })
 
 test('identity, ordering, owed principal, fees and closing holdings are independent requirements', async () => {

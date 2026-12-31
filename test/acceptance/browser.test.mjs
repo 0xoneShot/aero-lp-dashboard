@@ -43,6 +43,8 @@ async function localPage(t) {
 }
 
 for (const [good, fault, owner, receiver] of [
+  ['route-batch', 'route-batch-sweep', '现值 $900，投入 $893', '现值 $2,607，投入 $2,607'],
+  ['route-batch-fees', 'route-cross-marker', '现值 $1,007，投入 $1,000', '现值 $2,500，投入 $2,500'],
   ['route-self', 'route-extra', '现值 $1,007，投入 $1,000', '现值 $2,500，投入 $2,500'],
   ['route-split', 'route-fork', '现值 $900，投入 $893', '现值 $2,607，投入 $2,607'],
   ['fees', 'wrong-owner', '现值 $1,000，投入 $993', '现值 $2,507，投入 $2,507'],
@@ -53,7 +55,7 @@ for (const [good, fault, owner, receiver] of [
 ]) {
   test('direct collect ' + good + ': after rejecting ' + fault + ' show the previous encrypted reports', { timeout: 60_000 }, async (t) => {
     const run = replay(t, 'direct-collect-' + good)
-    run.rejectNext('direct-collect-' + fault, { hourly: true, reason: ['truncated', 'route-extra'].includes(fault) ? /unverified direct collect/ : /unverified position history/ })
+    run.rejectNext('direct-collect-' + fault, { hourly: true, reason: ['truncated', 'route-extra', 'route-batch-sweep', 'route-cross-marker'].includes(fault) ? /unverified direct collect/ : /unverified position history/ })
     const origin = await serve(t, run.build())
     const page = await localPage(t)
     await page.context().route('**/*', (route) => new URL(route.request().url()).origin === origin

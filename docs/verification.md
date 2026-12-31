@@ -7,6 +7,7 @@
 | 账本、快照、价格、日报 | `npm run verify:accounting` | 逐笔回放到日报、汇总和加密视图。分别核对投入、仓位、利息和盈亏，检查漏记、混合交易、缺价拒绝、重试与恢复。 |
 | 资金对账 | `node --test test/reconcile.test.mjs` | 扫描覆盖范围、原币余额与 gas、代付、重复转账、分次收回的本金和手续费。 |
 | LP 直付的历史凭据 | `node --test test/collect-history.test.mjs test/synthetic.test.mjs` | 按仓位核对所有权、同块顺序、流动性和待收本金。覆盖自领、代理领取、缺失领取事件、估值冲突、已销毁仓位及预算用尽。 |
+| 路由领取 | `node --test test/collect-events.test.mjs` 和 `node --test --test-name-pattern='route' test/acceptance/accounting.test.mjs` | 比对合约、事件顺序、原始批次输入及资金流。拒绝伪造、夹带付款、少报本金和不完整证据，复核旧报表。 |
 | 链头、时间映射和切日 | `node --test test/time.test.mjs` | 对照出块时间和逐块查找，覆盖同秒多块、变速、截止回退和缓存大小。 |
 | 页面、解密、刷新、地址切换 | `npm run verify:browser` | 本机回环站点，390 像素视口。拒绝未知地址和错配密文，合计切单户，刷新保留选择，404 保留上次读数并警告，旧响应不能覆盖新钱包。晚到转账和历史报价恢复后，页面盈亏均为 +7。模拟 ETH 从 2500 到 3600，过期后恢复快照并显示警告。 |
 | 扫描、缓存、刷新回退和提醒 | `npm run test:e2e` | 检查重试、超时、进程退出、恢复和提醒输出。更新与提醒测试使用替身，站点构建使用真实脚本。 |
@@ -16,9 +17,15 @@
 
 浏览器命令需要本机可解析的 `playwright` 和 Chromium，可用 `CHROMIUM_PATH` 指定浏览器。驱动未安装时命令失败，不会自动下载。加 `AERO_CAPTURE=1` 可在忽略目录生成 `scratch/synthetic-earn.png`。浏览器只放行本机站点，实时读价由测试应答。
 
-## 核验依据
+## 路由领取的证据边界
 
-路由领取的三项检查按顺序执行。`ATTRIBUTION` 对应归属唯一性，`CALL_CONTEXT` 对应入口、选择器与附带值的组合，`EVENT_SET` 对应允许的事件集合。类别只定位首个拒绝点，不能据此认定资金性质或放宽校验。白名单见 `lib/reconcile.mjs`，新增公开类别须单独审查。
+先核对唯一归属 `ATTRIBUTION`、调用上下文 `CALL_CONTEXT`，再检查完整回执。以下辅助事件不能解释任何额外资金。池、币种、刻度、实际付款、余额、持有人及本金历史仍须独立匹配。
+
+- [Aero V3 仓位管理器](https://sourcify.dev/server/v2/contract/8453/0x4857db576ee0e45f10525ec59527bfd10beec60b?fields=abi,sources,compilation) 和 [Slipstream v1](https://github.com/aerodrome-finance/slipstream/blob/f8717faaae6e6717db3c8e3850149c01a79c0603/contracts/periphery/NonfungiblePositionManager.sol#L334-L335) 在 `DecreaseLiquidity` 和 `Collect` 前紧邻发出 `MetadataUpdate(uint256)`。按池事件、同一管理器的非索引仓位编号、对应操作逐个匹配。核对过的 Sourcify 记录为 V3 的 Base、Ethereum、OP、Arc（56641988、56642207、56642445、59087461）及 Base v1（27709825）。此项不增加读取。
+- [Metarouter](https://sourcify.dev/server/v2/contract/8453/0x0fef9e88a7b76bcdbf451780c6774fe32965ee98?fields=abi,sources,compilation) 在最外层 `execute` 结束时发出 `BatchExecuted(address indexed)`。只接受 Base、OP 已核对的路由及[外链库](https://sourcify.dev/server/v2/contract/8453/0x96fa373a6d7930d67accf441529ccf3477405493?fields=abi,sources,compilation)（路由 56605563、56605697，库 56554693、56554921）。每笔候选批次最多增加一次交易读取，共用原有 256 次、45 秒预算。核对回执区块、调用者、规范 ABI、工厂、仓位、期限、限额与收款方。仅限持有人直接领取（命令 `0x27`），可先撤资一次（`0x26`）。全部撤资须在领取时已无流动性。从前一区块的欠款逐币累加撤资、扣除领取。若仍有可证欠款，实领必须达到指令上限，后续同块清偿也不能免检。嵌套、可选指令、代持、扫款、换币和舍入差异均不推断。
+- 仅最终整点失败可显示一个固定类别及函数名。`EVENT_METADATA`、`EVENT_BATCH` 分别指仓位标记和批次边界不符合规则，`BATCH_INPUT` 指交易证据不全或冲突，`BATCH_PLAN` 指指令或参数未获证明。`EVENT_APPROVAL`、`EVENT_POSITION`、`EVENT_TOKEN` 仅表示额外日志中出现配置合约对应的仓位授权、增加流动性或代币事件格式（授权或包装操作），不证明与该仓位有关，也不予放行。未知来源、未识别或混合的额外类别保留 `EVENT_SET`。后续结算和独立历史校验仍可拒绝。白名单见 `lib/reconcile.mjs`，新增公开类别须另行审查。
+
+## 核验依据
 
 `test/acceptance/replay.mjs` 为每次回放创建临时目录和独立子进程。`chain.mjs` 提供四条链的合成扫描起点、区块、合约读数和时钟。实际执行 fresh 更新、记账、扫描不变量和成功后的曲线检查。成功与失败都比较缓存字节和公开输出。比较增减一笔合法转账前后三个加密视图的文件名、大小和解密范围。此检查只覆盖同一填充区间，不度量真实网络或运行时间泄露。
 

@@ -2,7 +2,7 @@
 // Never forward a request. Model log queries for quiet blocks and synthetic Base receipts.
 import fs from 'node:fs'
 import assert from 'node:assert/strict'
-import { ContractFunctionZeroDataError, toEventSelector, toFunctionSelector } from 'viem'
+import { ContractFunctionZeroDataError, encodeAbiParameters, parseAbiParameters, toEventSelector, toFunctionSelector } from 'viem'
 import { a, b } from './replay.mjs'
 
 assert.equal(process.cwd(), process.env.TMPDIR)
@@ -99,33 +99,41 @@ const gas = 4_000_000_000_000n
 const route = scenario.startsWith('direct-collect-route')
 const variant = route ? scenario.slice('direct-collect-route-'.length) : null
 const terminal = variant === 'burn'
-const removed = terminal ? liquidity : 25568743857769n
-const principal = terminal ? 500_000000n : 100_000000n
+const empty = terminal || variant === 'batch-all'
+const all = variant === 'batch-all' || variant === 'batch-not-empty'
+const removed = empty ? liquidity : 25568743857769n
+const principal = empty ? 500_000000n : 100_000000n
 const masked = ['masked', 'unavailable'].includes(variant)
-const self = variant === 'self' || variant === 'fees' || masked
+const batch = variant?.startsWith('batch')
+const self = ['self', 'fees', 'batch-fees'].includes(variant) || masked
 const destination = self ? a : b
 const operator = ['delegate', 'hidden', 'delegate-truncated'].includes(variant)
-const router = '0x' + '91'.repeat(20)
-const feesOnly = scenario === 'direct-collect-fees' || variant === 'fees'
+const metarouter = '0x0fef9e88a7b76bcdbf451780c6774fe32965ee98'
+const router = batch ? metarouter : '0x' + '91'.repeat(20)
+const feesOnly = scenario === 'direct-collect-fees' || ['fees', 'batch-fees'].includes(variant)
 const truncated = scenario === 'direct-collect-truncated'
-const partialClaim = ['direct-collect-partial', 'direct-collect-short', 'direct-collect-short-fees', 'direct-collect-falling-debt'].includes(scenario)
+const partialClaim = ['batch-partial', 'batch-cap'].includes(variant) || ['direct-collect-partial', 'direct-collect-short', 'direct-collect-short-fees', 'direct-collect-falling-debt'].includes(scenario)
 const split = truncated || variant === 'split' || ['direct-collect-split', 'direct-collect-missed-decrease', 'direct-collect-bad-liquidity'].includes(scenario)
 const wrongOwner = variant === 'owner' || ['direct-collect-wrong-owner', 'direct-collect-owner-conflict'].includes(scenario)
 const payout = feesOnly || partialClaim ? 7_000000n : principal + 7_000000n
 const poolTopic = toEventSelector('Collect(address,address,int24,int24,uint128,uint128)')
 const burnTopic = toEventSelector('Burn(address,int24,int24,uint128,uint256,uint256)')
 const tick = (v) => hex(BigInt.asUintN(256, BigInt(v)))
-const extra = scenario === 'direct-collect-extra' || variant === 'extra' ? 1n : 0n
+const extra = scenario === 'direct-collect-extra' || ['extra', 'batch-extra'].includes(variant) ? 1n : 0n
+// Real managers emit ERC-4906 immediately before each corresponding action.
+const metadata = { address: npm, topics: [toEventSelector('MetadataUpdate(uint256)')], data: hex(1) }
+const completed = { address: metarouter, topics: [toEventSelector('BatchExecuted(address)'), hex(a)], data: '0x' }
 const decrease = [
   { address: pool, topics: [burnTopic, hex(npm), tick(-204000), tick(-202000)], data: hex(removed, 0, principal) },
   ...(scenario === 'direct-collect-no-decrease' ? [] : [
+    ...(route ? [metadata] : []),
     { address: npm, topics: [TOPIC.DecreaseLiquidity, hex(1)], data: hex(removed, 0, principal) },
   ]),
 ]
 const trade = collect ? tx(base - 25, operator ? sender : a, route ? router : npm, [
   ...(masked ? [send(WETH, a, sender, 40_000000000000000n)] : []),
   ...((feesOnly || split) ? [] : decrease),
-  ...(terminal ? [] : [{ address: pool, topics: [burnTopic, hex(npm), tick(-204000), tick(-202000)], data: hex(0, 0, 0) }]),
+  ...(empty || all ? [] : [{ address: pool, topics: [burnTopic, hex(npm), tick(-204000), tick(-202000)], data: hex(0, 0, 0) }]),
   send(USDC, pool, destination, payout),
   ...(variant === 'outgoing' ? [send(USDC, a, sender, 1n)] : []),
   ...(variant === 'hidden' ? [send(USDC, sender, dust, 1n)] : []),
@@ -135,9 +143,16 @@ const trade = collect ? tx(base - 25, operator ? sender : a, route ? router : np
     data: hex(variant === 'recipient' ? a : destination, 0, payout),
   }]),
   ...(scenario === 'direct-collect-no-manager' || variant === 'missing' ? [] : [
+    ...(route && variant !== 'no-marker' ? [{
+      ...metadata, address: variant === 'imitation' ? dust : npm, data: hex(variant === 'cross-marker' ? 2 : 1),
+    }] : []),
+    ...(variant === 'double-marker' ? [metadata] : []),
     { address: variant === 'manager' ? router : npm, topics: [TOPIC.Collect, hex(scenario === 'direct-collect-wrong-id' || variant === 'id' ? 2 : 1)], data: hex(destination, 0, payout) },
     ...(variant === 'duplicate' ? [{ address: npm, topics: [TOPIC.Collect, hex(1)], data: hex(destination, 0, payout) }] : []),
   ]),
+  ...(batch ? [completed] : []),
+  ...(variant === 'batch-duplicate' ? [completed] : []),
+  ...(variant === 'approval' ? [{ address: npm, topics: [toEventSelector('Approval(address,address,uint256)'), hex(a), hex(router), hex(1)], data: '0x' }] : []),
   ...(variant === 'unknown-log' ? [{ address: router, topics: [hex(999)], data: hex(999) }] : []),
   ...(terminal ? [{ address: npm, topics: [TOPIC.Transfer, hex(a), hex(ZERO), hex(1)], data: '0x' }] : []),
 ]) : rawSwap && tx(base - 25, a, pool, [
@@ -146,6 +161,21 @@ const trade = collect ? tx(base - 25, operator ? sender : a, route ? router : np
   rawSwap[1] === 'out' ? send(USDC, a, sender, 200_000000) : send(USDC, rawSwap[1] === 'split' ? pool : sender, a, 200_000000),
   rawSwap[2] === 'out' ? send(dust, a, pool, 1n) : send(dust, pool, a, 1n),
 ])
+
+// Independent ABI encoding of an outer batch, including the nested static tuples.
+function batchInput() {
+  const factory = CHAINS.base.npms[npm].factory, deadline = BigInt(cutoff)
+  const max = (1n << 128n) - 1n
+  const claim = encodeAbiParameters(parseAbiParameters('address, (uint256,address,uint128,uint128)'),
+    [factory, [1n, variant === 'batch-target' ? a : destination, max, variant === 'batch-partial' ? payout : max]])
+  const remove = encodeAbiParameters(parseAbiParameters('address, (uint256,uint128,uint256,uint256,uint256), bool'),
+    [factory, [1n, all ? 0n : removed, 0n, 0n, deadline], all])
+  const commands = variant === 'batch-sweep' ? '0x262704' : feesOnly ? '0x27' : '0x2627'
+  const inputs = feesOnly ? [claim] : [remove, claim]
+  if (variant === 'batch-sweep') inputs.push(hex(USDC, a, 0))
+  return toFunctionSelector('execute(bytes,bytes[],uint256)') +
+    encodeAbiParameters(parseAbiParameters('bytes, bytes[], uint256'), [commands, inputs, deadline]).slice(2)
+}
 
 // Independent position index includes actions that a wallet-topic scan misses.
 const mixedLp = scenario === 'mixed-lp' || scenario === 'mixed-lp-router'
@@ -243,6 +273,11 @@ for (const c of Object.values(CHAINS)) {
     },
     async getTransaction({ hash }) {
       assert.equal(hash, trade.hash)
+      if (batch) {
+        if (receiptReads > 1) hit((process.env.AERO_FRESH ? 'fresh-' : 'safe-') + scenario + '-batch-proof')
+        return { hash, blockNumber: BigInt(trade.block), blockHash: hex(trade.block + (variant === 'batch-fork' ? 2 : 1)), transactionIndex: trade.index,
+          chainId: CHAINS.base.id, from: trade.from, to: trade.to, input: batchInput(), value: 0n }
+      }
       const input = truncated ? toFunctionSelector('collect((uint256,address,uint128,uint128))') :
         variant === 'context' ? toFunctionSelector('collect(address,int24,int24,uint128,uint128)') : trade.selector
       return { from: trade.from, to: trade.to, input, value: 0n }

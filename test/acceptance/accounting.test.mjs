@@ -66,7 +66,10 @@ test('direct collect: only the LP owner earns the fee when the pool pays another
   assert.ok(run.hit('safe-receipt'))
 })
 
-for (const [kind, lp, invested, received] of [['fees', 500, 993.01, 7], ['split', 400, 893.01, 107], ['partial', 493, 993.01, 7]]) {
+for (const [kind, lp, invested, received] of [
+  ['fees', 500, 993.01, 7], ['split', 400, 893.01, 107],
+  ['partial', 493, 993.01, 7], ['route-batch-partial', 493, 993.01, 7],
+]) {
   test('direct collect ' + kind + ': verify fees and principal on fresh and hourly reads', (t) => {
     const scenario = 'direct-collect-' + kind
     const { run } = rows(t, scenario)
@@ -77,7 +80,7 @@ for (const [kind, lp, invested, received] of [['fees', 500, 993.01, 7], ['split'
       for (const file of ['daily', 'summary']) {
         const data = Object.fromEntries(run.json('out/' + file + '.json').map((r) => [r.scope, r]))
         const figures = (r) => [r.invested_usd, r.value_usd, r.pnl_usd]
-        const outstandingFees = kind === 'partial' ? 7 : 0
+        const outstandingFees = kind.endsWith('partial') ? 7 : 0
         assert.deepEqual(figures(data.a), [invested, 500 + lp + outstandingFees, 6.99])
         assert.deepEqual(figures(data.b), [2500 + received, 2500 + received, 0])
         assert.deepEqual(figures(data.total), [3500.01, 3507, 6.99])
@@ -90,9 +93,12 @@ for (const [kind, lp, invested, received] of [['fees', 500, 993.01, 7], ['split'
 }
 
 // A router is the transaction target, never the position manager. The
-// beneficiary pays gas only when they sent the transaction. $100 of returned
-// principal must not turn into fees or a new deposit, even for an operator.
+// beneficiary pays gas only when they sent the transaction. Returned principal
+// must not turn into fees or a new deposit, even for an operator.
 for (const [kind, lp, cash, invested, received, profit] of [
+  ['batch-all', 0, 500, 493.01, 507, 6.99],
+  ['batch', 400, 500, 893.01, 107, 6.99],
+  ['batch-fees', 500, 507, 1000.01, 0, 6.99],
   ['self', 400, 607, 1000.01, 0, 6.99],
   ['fees', 500, 507, 1000.01, 0, 6.99],
   ['split', 400, 500, 893.01, 107, 6.99],
@@ -103,6 +109,7 @@ for (const [kind, lp, cash, invested, received, profit] of [
     const { run } = rows(t, scenario)
     for (const mode of ['fresh', 'safe']) {
       if (mode === 'safe') run.hourly()
+      if (kind.startsWith('batch')) assert.ok(run.hit(mode + '-' + scenario + '-batch-proof'))
       for (const marker of ['positions', 'transfers', 'receipt-proof', 'factory']) assert.ok(run.hit(mode + '-' + scenario + '-' + marker), marker)
       for (const file of ['daily', 'summary']) {
         const data = Object.fromEntries(run.json('out/' + file + '.json').map((r) => [r.scope, r]))
@@ -116,7 +123,7 @@ for (const [kind, lp, cash, invested, received, profit] of [
       }
       const flows = run.json('out/flows.json').filter((f) => f.block === 56036502)
       assert.deepEqual(flows.map((f) => [f.scope, f.kind, f.amount, f.asset, f.cp]),
-        received ? [['a', 'between', -107, 'USDC', b], ['b', 'between', 107, 'USDC', a]] : [])
+        received ? [['a', 'between', -received, 'USDC', b], ['b', 'between', received, 'USDC', a]] : [])
     }
   })
 }
@@ -129,7 +136,11 @@ test('gateway 502: keep injected error details out of both public update streams
 
 test('public hourly diagnostics distinguish route gates without exposing the receipt', (t) => {
   const { run } = rows(t, 'normal')
-  for (const [variant, gate] of [['unknown-log', 'EVENT_SET'], ['context', 'CALL_CONTEXT']]) {
+  for (const [variant, gate] of [
+    ['unknown-log', 'EVENT_SET'], ['context', 'CALL_CONTEXT'], ['imitation', 'EVENT_SET'],
+    ['approval', 'EVENT_APPROVAL'], ['cross-marker', 'EVENT_METADATA'], ['batch-duplicate', 'EVENT_BATCH'],
+    ['batch-sweep', 'BATCH_PLAN'], ['batch-target', 'BATCH_PLAN'], ['batch-fork', 'BATCH_INPUT'],
+  ]) {
     run.rejectNext('direct-collect-route-' + variant, {
       hourly: true, reason: /unverified direct collect/, diagnostic: gate + ' lib/collect.mjs#linkDirectCollects',
     })
@@ -137,9 +148,11 @@ test('public hourly diagnostics distinguish route gates without exposing the rec
 })
 
 for (const [faults, reason] of [
+  [['no-marker', 'double-marker', 'batch-extra'], /unverified direct collect/],
   [['extra', 'outgoing', 'hidden', 'masked', 'unavailable'], /unverified direct collect/],
   [['entry', 'manager', 'pool', 'ticks', 'recipient', 'tokens'], /unverified direct collect/],
   [['id', 'duplicate', 'missing', 'burn', 'truncated', 'delegate-truncated'], /unverified direct collect/],
+  [['batch-not-empty', 'batch-cap'], /unverified position history/],
   [['owner', 'factory', 'fork'], /unverified position history/],
 ]) {
   test('routed collect preserves the prior results for ' + faults.join(', '), (t) => {
