@@ -30,6 +30,7 @@ globalThis.fetch = async (_, init) => {
     assert.equal(filter.topics[type === 'transfers' ? 3 : 1], hex(1))
     hit((process.env.AERO_FRESH ? 'fresh-' : 'safe-') + scenario + '-' + type)
   }
+  if (filter.address === npm && variant === 'batch-refund-history') return Response.json({ id: 1, jsonrpc: '2.0', result: [] })
   const result = archive.filter((r) => from <= r.block && r.block <= through).flatMap((r) =>
     r.logs.filter((l) => (!filter.address || filter.address === l.address) &&
       filter.topics.every((topic, i) => !topic || [topic].flat().includes(l.topics[i])))
@@ -111,10 +112,11 @@ const batch = variant?.startsWith('batch')
 // A V3 stake has two different sources of custody. An existing NFT has to
 // move from its owner to the router; a new NFT is minted there directly.
 const existingStake = variant?.startsWith('batch-existing')
-const inRange = variant?.startsWith('batch-inrange')
+const refund = variant?.startsWith('batch-refund')
+const inRange = refund || variant?.startsWith('batch-inrange')
 const opening = inRange || ['batch-stake', 'batch-stake-extra', 'batch-stake-unmapped'].includes(variant)
 const stake = existingStake || opening
-const thirdParty = ['batch-stake-extra', 'batch-existing-payment'].includes(variant) ? 20_000000n : 0n
+const thirdParty = ['batch-stake-extra', 'batch-existing-payment', 'batch-refund-payment'].includes(variant) ? 20_000000n : 0n
 const adding = existingStake || variant === 'batch-topup'
 const self = ['self', 'fees', 'batch-fees'].includes(variant) || masked || opening || adding
 const destination = self ? a : b
@@ -156,6 +158,9 @@ const funding = opening ? 500_000000n : 100_000000n
 // At sqrtP = floor(2^96 / 20000) the in-range mint consumes both coins.
 // L = floor(y*Q96/(sqrtP-pa)); x = ceil(L*Q96*(pb-sqrtP)/(sqrtP*pb)).
 const token0In = inRange ? 77087342386058217n : 0n
+// Desired spend exceeds what the pool takes. The router returns the remainder.
+const change = refund ? 2_000000n : 0n
+const requested = funding + change
 const upper = inRange ? -196000 : -202000
 const delta = inRange ? 39029809842227n : opening ? 127843719288844n : 25568743857768n
 const range = [tick(-204000), tick(upper)]
@@ -163,7 +168,7 @@ const permit = (token, amount) => ({ address: token, topics: [approval, hex(rout
 const authorize = (target) => ({ address: npm, topics: [approval, hex(router), hex(target), hex(1)], data: '0x' })
 const add = [
   ...(inRange ? [send(WETH, a, router, token0In)] : []),
-  send(USDC, a, router, funding), permit(WETH, token0In), permit(USDC, funding),
+  send(USDC, a, router, requested), permit(WETH, token0In), permit(USDC, requested),
   ...(inRange ? [send(WETH, router, pool, token0In)] : []), send(USDC, router, pool, funding),
   { address: pool, topics: [toEventSelector('Mint(address,address,int24,int24,uint128,uint256,uint256)'), hex(npm), ...range],
     data: hex(npm, delta, token0In, funding + (variant === 'batch-existing-bad-mint' ? 1n : 0n)) },
@@ -174,7 +179,7 @@ const add = [
 // Publicly verified LeafVoter emitter on Base. All gauge and wallet data
 // here, including the optional unbound tape, are synthetic.
 const cap = {
-  address: variant === 'batch-inrange-imitation' ? dust : '0x382409fad8503fbcdbb27a4211551fa03e884078',
+  address: ['batch-inrange-imitation', 'batch-refund-voter'].includes(variant) ? dust : '0x382409fad8503fbcdbb27a4211551fa03e884078',
   topics: [toEventSelector('GaugeCapSettled(address,uint128,uint128,uint128,uint256)'), hex(gauge)],
   data: hex(3, 0, 1, 4),
 }
@@ -185,7 +190,7 @@ const observation = {
 }
 const deposit = {
   address: gauge, topics: [TOPIC.GaugeDeposit, hex(router), hex(a), hex(1)],
-  data: hex(delta + (existingStake ? liquidity : 0n) + (variant === 'batch-existing-bad-total' ? 1n : 0n)),
+  data: hex(delta + (existingStake ? liquidity : 0n) + (['batch-existing-bad-total', 'batch-refund-units'].includes(variant) ? 1n : 0n)),
 }
 const decrease = [
   { address: pool, topics: [burnTopic, hex(npm), tick(-204000), tick(-202000)], data: hex(removed, 0, principal) },
@@ -222,14 +227,18 @@ const trade = collect ? tx(base - 25, operator ? sender : a, route ? router : np
   ]),
   ...(stake ? [
     authorize(ZERO), { address: npm, topics: [TOPIC.Transfer, hex(router), hex(gauge), hex(1)], data: '0x' },
-    ...(inRange ? (variant === 'batch-inrange-order' ? [settled, cap] : [cap, settled]) : []),
+    ...(inRange ? (['batch-inrange-order', 'batch-refund-order'].includes(variant) ? [settled, cap] : [cap, settled]) : []),
     ...(variant === 'batch-inrange-tape' ? [observation] : []),
     deposit,
-    ...(variant === 'batch-existing-duplicate' ? [deposit] : []),
+    ...(['batch-existing-duplicate', 'batch-refund-duplicate'].includes(variant) ? [deposit] : []),
     ...(variant === 'batch-existing-hidden' ? [send(dust, sender, router, 1n)] : []),
     ...(variant === 'batch-existing-wrap' ? [wrap] : []),
     ...(variant === 'batch-existing-oversize' ? [{ ...unknown, data: '0x' + 'a'.repeat(4098) }] : []),
   ] : []),
+  ...(variant === 'batch-refund-side' ? [send(USDC, sender, a, 1n), send(USDC, a, sender, 1n)] : []),
+  ...(refund ? [send(USDC, router, a, change)] : []),
+  ...(variant === 'batch-refund-extra' ? [send(dust, sender, router, 1n)] : []),
+  ...(variant === 'batch-refund-unknown' ? [unknown] : []),
   ...(thirdParty ? [send(USDC, sender, b, thirdParty)] : []),
   ...(variant === 'batch-stake-unmapped' ? rejectedExtras['injected-log'] : []),
   ...(batch ? [completed] : []),
@@ -252,7 +261,7 @@ function batchInput() {
   const remove = encodeAbiParameters(parseAbiParameters('address, (uint256,uint128,uint256,uint256,uint256), bool'),
     [factory, [1n, all ? 0n : removed, 0n, 0n, deadline], all])
   const commands = variant === 'batch-existing-extra-command' ? '0x252904' : existingStake ? '0x2529' : opening ? '0x2429' : adding ? '0x2527' : variant === 'batch-sweep' ? '0x262704' : feesOnly ? '0x27' : '0x2627'
-  const spend = [0, token0In, 0, funding, inRange ? 1 : 0, 1, 0, 0]
+  const spend = [0, token0In, 0, variant === 'batch-refund-short' ? requested - 1n : requested, inRange ? 1 : 0, 1, 0, refund ? 1 : 0]
   const inputs = opening ? [hex(factory, WETH, USDC, 100, ...range, ...spend, router, 0, deadline),
     encodeAbiParameters(parseAbiParameters('address, bytes'), [gauge, hex(0)])] :
     existingStake ? [hex(factory, 1, ...spend, deadline),
@@ -279,8 +288,14 @@ const earlier = tx(base - 30, sender, npm, decrease)
 const moved = tx(base - 35, sender, npm, [
   { address: npm, topics: [TOPIC.Transfer, hex(a), hex(b), hex(1)], data: '0x' },
 ])
+// A separate swap in the same block changes the pool, never the payer or router.
+const other = { block: trade?.block, index: 1,
+  hash: hex(8888), logs: [{ ...send(USDC, pool, sender, 3_000000n), logIndex: 128 }] }
 const archive = [...(opening ? [] : [mint]), ...(split && scenario !== 'direct-collect-bad-liquidity' ? [earlier] : []),
-  ...(scenario === 'direct-collect-wrong-owner' ? [moved] : []), ...(raw ? [trade] : [])]
+  ...(scenario === 'direct-collect-wrong-owner' ? [moved] : []), ...(raw ? [trade] : []), ...(refund && variant !== 'batch-refund-pool-gap' ? [other] : []),
+  ...(variant === 'batch-refund-other-holder' ? [{ ...other, logs: [
+    { address: npm, topics: [TOPIC.Transfer, hex(gauge), hex(dust), hex(1)], data: '0x', logIndex: 129 },
+  ] }] : [])]
 
 if (process.env.SEED) {
   fs.mkdirSync('data/cache', { recursive: true })
@@ -361,7 +376,7 @@ for (const c of Object.values(CHAINS)) {
       }
       let ts = time[k](n)
       if (scenario === 'stale' && k === 'eth' && n === tip.eth) { hit('stale'); ts -= 300 }
-      return { number: BigInt(n), timestamp: BigInt(ts), transactions: raw && k === 'base' && n === trade.block ? [trade] : [] }
+      return { number: BigInt(n), hash: hex(n + 1), timestamp: BigInt(ts), transactions: raw && k === 'base' && n === trade.block ? [trade] : [] }
     },
     async getTransactionCount({ address, blockNumber }) {
       return k === 'base' && address === a ? (raw && !operator && blockNumber >= trade.block ? 2 : 1) : 0
@@ -372,7 +387,7 @@ for (const c of Object.values(CHAINS)) {
       if (scenario === 'direct-collect-route-batch-existing' && process.env.AERO_COLLECT_DIAGNOSTIC && transactionReads > 1) process.exit(92)
       if (batch) {
         if (receiptReads > 1) hit((process.env.AERO_FRESH ? 'fresh-' : 'safe-') + scenario + '-batch-proof')
-        return { hash, blockNumber: BigInt(trade.block), blockHash: hex(trade.block + (['batch-fork', 'batch-existing-unbound-input'].includes(variant) ? 2 : 1)), transactionIndex: trade.index,
+        return { hash, blockNumber: BigInt(trade.block), blockHash: hex(trade.block + (['batch-fork', 'batch-existing-unbound-input', 'batch-refund-fork'].includes(variant) ? 2 : 1)), transactionIndex: trade.index,
           chainId: CHAINS.base.id, from: trade.from, to: trade.to, input: batchInput(), value: 0n }
       }
       const input = truncated ? toFunctionSelector('collect((uint256,address,uint128,uint128))') :
@@ -386,14 +401,14 @@ for (const c of Object.values(CHAINS)) {
       const recheck = ++receiptReads > 1
       const blockHash = hex(trade.block + (variant === 'fork' ? 2 : 1))
       if (route && recheck) hit((process.env.AERO_FRESH ? 'fresh-' : 'safe-') + scenario + '-receipt-proof')
-      const thin = truncated || masked || terminal || (['truncated', 'delegate-truncated'].includes(variant) && !recheck)
+      const thin = (variant === 'batch-refund-receipt' && recheck) || truncated || masked || terminal || (['truncated', 'delegate-truncated'].includes(variant) && !recheck)
       const logs = (thin ? trade.logs.filter((l) => l.topics[0] === TOPIC.Transfer) : trade.logs)
         .map(l => ({ ...l, transactionHash: hash, transactionIndex: 0, removed: false, blockNumber: BigInt(trade.block), blockHash }))
       return { logs, transactionHash: hash, from: trade.from, to: variant === 'entry' && recheck ? dust : trade.to,
         blockHash, status: 'success', transactionIndex: 0, blockNumber: BigInt(trade.block), gasUsed: 100000n, effectiveGasPrice: 40000000n }
     },
     async getCode({ address }) {
-      if (address === gauge) return '0x363d3d373d3d3d363d73' + Object.keys(CHAINS.base.gaugeImpls)[0].slice(2) + '0'.repeat(30)
+      if (address === gauge) return '0x363d3d373d3d3d363d73' + Object.keys(CHAINS.base.gaugeImpls)[0].slice(2) + (refund && variant !== 'batch-refund-clone' ? '5af43d82803e903d91602b57fd5bf3' : '0'.repeat(30))
       return '0x'
     },
     async getBalance({ address, blockNumber }) {
@@ -423,7 +438,13 @@ for (const c of Object.values(CHAINS)) {
         throw new ContractFunctionZeroDataError({ functionName })
       }
       switch (functionName) {
+        case 'pool': return pool
+        case 'gauge': return variant === 'batch-refund-impostor' ? dust : gauge
         case 'balanceOf':
+          if (refund && k === 'base') {
+            if (args[0] === router) return variant === 'batch-refund-dust' && n < trade.block ? 1n : 0n
+            if (args[0] === pool) return n < trade.block ? 0n : address === WETH ? token0In : funding - 3_000000n
+          }
           if (scenario === 'external-incoming' && args[0] === b && k === 'base' && address === USDC && n >= base - 25) return 107_000000n
           if (collect && k === 'base' && address === USDC && n >= trade.block) {
             if (thirdParty && args[0] === b) return thirdParty
@@ -464,9 +485,10 @@ for (const c of Object.values(CHAINS)) {
           if (terminal && n >= trade.block) throw Error('burned')
           if (collect && n === trade.block - 1) hit('owner-before')
           if (collect && n === trade.block) hit('owner-after')
+          if (variant === 'batch-refund-owner' && n === trade.block) return b
           if (wrongOwner && n >= moved.block) return b
           return staked || (stake && n >= trade.block) ? gauge : a
-        case 'stakedContains': return true
+        case 'stakedContains': return !refund || (n >= trade.block && !(variant === 'batch-refund-stake' && n === trade.block))
         case 'deferredEmissions': return 0n
         case 'earned': return 5n * 10n ** 18n
         case 'positions':
@@ -488,7 +510,7 @@ for (const c of Object.values(CHAINS)) {
         case 'getPool':
           if (route && n === trade.block) {
             hit((process.env.AERO_FRESH ? 'fresh-' : 'safe-') + scenario + '-factory')
-            if (variant === 'factory') return dust
+            if (variant === 'factory' || variant === 'batch-refund-factory') return dust
           }
           return pool
         case 'slot0':

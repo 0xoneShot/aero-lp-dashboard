@@ -42,7 +42,9 @@ async function localPage(t) {
   return page
 }
 
-for (const [good, fault, owner, receiver] of [
+for (const [good, fault, owner, receiver, total = '现值 $3,507，投入 $3,500', profit = '+$6.99', earn = '$7.00'] of [
+  ['route-batch-refund', 'route-batch-refund-pool-gap', '现值 $1,198，投入 $1,193', '现值 $2,500，投入 $2,500',
+    '现值 $3,698，投入 $3,693', '+$4.99', '$5.00'],
   ['route-batch', 'route-batch-stake', '现值 $900，投入 $893', '现值 $2,607，投入 $2,607'],
   ['route-batch', 'route-mixed-unknown', '现值 $900，投入 $893', '现值 $2,607，投入 $2,607'],
   ['route-batch', 'route-batch-sweep', '现值 $900，投入 $893', '现值 $2,607，投入 $2,607'],
@@ -57,7 +59,7 @@ for (const [good, fault, owner, receiver] of [
 ]) {
   test('direct collect ' + good + ': after rejecting ' + fault + ' show the previous encrypted reports', { timeout: 60_000 }, async (t) => {
     const run = replay(t, 'direct-collect-' + good)
-    run.rejectNext('direct-collect-' + fault, { hourly: true, reason: ['truncated', 'route-extra', 'route-batch-sweep', 'route-cross-marker', 'route-mixed-unknown', 'route-batch-stake'].includes(fault) ? /unverified direct collect/ : /unverified position history/ })
+    run.rejectNext('direct-collect-' + fault, { hourly: true, reason: ['truncated', 'route-batch-refund-pool-gap', 'route-extra', 'route-batch-sweep', 'route-cross-marker', 'route-mixed-unknown', 'route-batch-stake'].includes(fault) ? /unverified direct collect/ : /unverified position history/ })
     const origin = await serve(t, run.build())
     const page = await localPage(t)
     await page.context().route('**/*', (route) => new URL(route.request().url()).origin === origin
@@ -67,13 +69,13 @@ for (const [good, fault, owner, receiver] of [
     await page.locator('#gate-input').fill([a, b].join('\n'))
     await page.locator('#gate-go').click()
     for (const [scope, figures, pnl] of [
-      [null, '现值 $3,507，投入 $3,500', '+$6.99'], ['Alpha', owner, '+$6.99'], ['Beta', receiver, '$0.00'],
+      [null, total, profit], ['Alpha', owner, profit], ['Beta', receiver, '$0.00'],
     ]) {
       if (scope) await page.locator('.lp-scope button').filter({ hasText: scope }).click()
       await page.locator('#k-invested').filter({ hasText: figures }).waitFor()
       assert.equal(await page.locator('#k-invested').innerText(), figures)
       assert.equal(await page.locator('#k-pnl').innerText(), pnl)
-      if (scope !== 'Beta') assert.equal(await page.locator('#k-earn').innerText(), '$7.00')
+      if (scope !== 'Beta') assert.equal(await page.locator('#k-earn').innerText(), earn)
     }
   })
 }
