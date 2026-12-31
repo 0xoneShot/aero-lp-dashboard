@@ -11,6 +11,11 @@ globalThis.fetch = async (_, init) => {
   const { method, params: [filter] } = JSON.parse(init.body)
   assert.equal(method, 'eth_getLogs')
   const from = Number(filter.fromBlock), through = Number(filter.toBlock)
+  if (filter.address === pool && filter.topics[0] === TOPIC.PoolCollect) {
+    assert.equal(from, through)
+    hit((process.env.AERO_FRESH ? 'fresh-' : 'safe-') + scenario + '-pool-check')
+    if (variant === 'unavailable') throw Error('synthetic evidence unavailable')
+  }
   if (filter.address === npm) {
     assert.ok(collect && from >= mint.block && through <= base && through - from < 1000)
     const type = filter.topics[3] === hex(1) ? 'transfers' : 'positions'
@@ -80,34 +85,49 @@ const dust = '0x' + 'e1'.repeat(20)
 const gas = 4_000_000_000_000n
 // Remove $100 of liquidity (ceil(1e8 / (1.0001**-101000 - 1.0001**-102000))).
 // The manager directs the pool to pay this and $7 in fees straight to B.
-const removed = 25568743857769n
-const feesOnly = scenario === 'direct-collect-fees'
+const route = scenario.startsWith('direct-collect-route')
+const variant = route ? scenario.slice('direct-collect-route-'.length) : null
+const terminal = variant === 'burn'
+const removed = terminal ? liquidity : 25568743857769n
+const principal = terminal ? 500_000000n : 100_000000n
+const masked = ['masked', 'unavailable'].includes(variant)
+const self = variant === 'self' || variant === 'fees' || masked
+const destination = self ? a : b
+const operator = ['delegate', 'hidden', 'delegate-truncated'].includes(variant)
+const router = '0x' + '91'.repeat(20)
+const feesOnly = scenario === 'direct-collect-fees' || variant === 'fees'
 const truncated = scenario === 'direct-collect-truncated'
 const partialClaim = ['direct-collect-partial', 'direct-collect-short', 'direct-collect-short-fees', 'direct-collect-falling-debt'].includes(scenario)
-const split = truncated || ['direct-collect-split', 'direct-collect-missed-decrease', 'direct-collect-bad-liquidity'].includes(scenario)
-const wrongOwner = ['direct-collect-wrong-owner', 'direct-collect-owner-conflict'].includes(scenario)
-const payout = feesOnly || partialClaim ? 7_000000n : 107_000000n
+const split = truncated || variant === 'split' || ['direct-collect-split', 'direct-collect-missed-decrease', 'direct-collect-bad-liquidity'].includes(scenario)
+const wrongOwner = variant === 'owner' || ['direct-collect-wrong-owner', 'direct-collect-owner-conflict'].includes(scenario)
+const payout = feesOnly || partialClaim ? 7_000000n : principal + 7_000000n
 const poolTopic = toEventSelector('Collect(address,address,int24,int24,uint128,uint128)')
 const burnTopic = toEventSelector('Burn(address,int24,int24,uint128,uint256,uint256)')
 const tick = (v) => hex(BigInt.asUintN(256, BigInt(v)))
-const extra = scenario === 'direct-collect-extra' ? 1n : 0n
+const extra = scenario === 'direct-collect-extra' || variant === 'extra' ? 1n : 0n
 const decrease = [
-  { address: pool, topics: [burnTopic, hex(npm), tick(-204000), tick(-202000)], data: hex(removed, 0, 100_000000) },
+  { address: pool, topics: [burnTopic, hex(npm), tick(-204000), tick(-202000)], data: hex(removed, 0, principal) },
   ...(scenario === 'direct-collect-no-decrease' ? [] : [
-    { address: npm, topics: [TOPIC.DecreaseLiquidity, hex(1)], data: hex(removed, 0, 100_000000) },
+    { address: npm, topics: [TOPIC.DecreaseLiquidity, hex(1)], data: hex(removed, 0, principal) },
   ]),
 ]
-const trade = collect ? tx(base - 25, a, npm, [
+const trade = collect ? tx(base - 25, operator ? sender : a, route ? router : npm, [
+  ...(masked ? [send(WETH, a, sender, 40_000000000000000n)] : []),
   ...((feesOnly || split) ? [] : decrease),
-  { address: pool, topics: [burnTopic, hex(npm), tick(-204000), tick(-202000)], data: hex(0, 0, 0) },
-  send(USDC, pool, b, payout),
+  ...(terminal ? [] : [{ address: pool, topics: [burnTopic, hex(npm), tick(-204000), tick(-202000)], data: hex(0, 0, 0) }]),
+  send(USDC, pool, destination, payout),
+  ...(variant === 'outgoing' ? [send(USDC, a, sender, 1n)] : []),
+  ...(variant === 'hidden' ? [send(USDC, sender, dust, 1n)] : []),
   ...(extra ? [send(USDC, sender, b, extra)] : []),
   ...(scenario === 'direct-collect-missing' ? [] : [{
-    address: pool, topics: [poolTopic, hex(npm), tick(-204000), tick(-202000)], data: hex(b, 0, payout),
+    address: variant === 'pool' ? dust : pool, topics: [poolTopic, hex(npm), tick(-204000), tick(variant === 'ticks' ? -201000 : -202000)],
+    data: hex(variant === 'recipient' ? a : destination, 0, payout),
   }]),
-  ...(scenario === 'direct-collect-no-manager' ? [] : [
-    { address: npm, topics: [TOPIC.Collect, hex(scenario === 'direct-collect-wrong-id' ? 2 : 1)], data: hex(b, 0, payout) },
+  ...(scenario === 'direct-collect-no-manager' || variant === 'missing' ? [] : [
+    { address: variant === 'manager' ? router : npm, topics: [TOPIC.Collect, hex(scenario === 'direct-collect-wrong-id' || variant === 'id' ? 2 : 1)], data: hex(destination, 0, payout) },
+    ...(variant === 'duplicate' ? [{ address: npm, topics: [TOPIC.Collect, hex(1)], data: hex(destination, 0, payout) }] : []),
   ]),
+  ...(terminal ? [{ address: npm, topics: [TOPIC.Transfer, hex(a), hex(ZERO), hex(1)], data: '0x' }] : []),
 ]) : rawSwap && tx(base - 25, a, pool, [
   send(WETH, a, pool, 10n ** 18n),
   send(USDC, pool, a, rawSwap[1] === 'split' ? 2300_000000 : 2500_000000),
@@ -165,7 +185,7 @@ if (process.env.SEED) {
         ...(scenario === 'mixed-dust' ? [send(dust, a, pool, 1n)] : []),
       ]))
       txs.push(mint)
-      if (scenario === 'direct-collect-split' || truncated) txs.push(earlier)
+      if (scenario === 'direct-collect-split' || truncated || variant === 'split') txs.push(earlier)
     }
     if (bridge && ['base', 'op'].includes(c.key)) {
       const router = across(c)
@@ -183,7 +203,7 @@ if (process.env.SEED) {
     }
     const wallets = {}
     for (const { key, address } of WALLETS) {
-      const eth = String(c.key !== 'base' ? 0n : address === b ? 10n ** 18n : raw ? gas : 0n)
+      const eth = String(c.key !== 'base' ? 0n : address === b ? 10n ** 18n : raw && !operator ? gas : 0n)
       wallets[key] = { address, nonce: c.key === 'base' && address === a ? 1 : 0, eth, openingEth: eth, openingBlock: c.scanFromBlock }
     }
     if (scenario === 'partial' && c.key === 'op') wallets.a.behind = { cursor: c.scanFromBlock }
@@ -198,7 +218,7 @@ if (process.env.SEED) {
 for (const c of Object.values(COMPARE_CHAINS)) clientOf(c).getBlockNumber = async () => { throw new Error('comparison unavailable') }
 for (const c of Object.values(CHAINS)) {
   const k = c.key
-  let closingReads = 0
+  let closingReads = 0, receiptReads = 0
   Object.assign(clientOf(c), {
     async getBlock({ blockTag, blockNumber } = {}) {
       const n = Number(blockNumber ?? (blockTag ? safe[k] : tip[k]))
@@ -207,26 +227,32 @@ for (const c of Object.values(CHAINS)) {
       return { number: BigInt(n), timestamp: BigInt(ts), transactions: raw && k === 'base' && n === trade.block ? [trade] : [] }
     },
     async getTransactionCount({ address, blockNumber }) {
-      return k === 'base' && address === a ? (raw && blockNumber >= trade.block ? 2 : 1) : 0
+      return k === 'base' && address === a ? (raw && !operator && blockNumber >= trade.block ? 2 : 1) : 0
     },
     async getTransaction({ hash }) {
       assert.equal(hash, trade.hash)
       const input = truncated ? toFunctionSelector('collect((uint256,address,uint128,uint128))') : trade.selector
-      return { from: a, to: trade.to, input, value: 0n }
+      return { from: trade.from, to: trade.to, input, value: 0n }
     },
     async getTransactionReceipt({ hash }) {
       assert.equal(hash, trade.hash)
       hit(process.env.AERO_FRESH ? 'fresh-receipt' : 'safe-receipt')
       // The independent index still contains both Collect events.
-      const logs = truncated ? trade.logs.filter((l) => l.topics[0] === TOPIC.Transfer) : trade.logs
-      return { logs, status: 'success', transactionIndex: 0, blockNumber: BigInt(trade.block), gasUsed: 100000n, effectiveGasPrice: 40000000n }
+      const recheck = ++receiptReads > 1
+      const blockHash = hex(trade.block + (variant === 'fork' ? 2 : 1))
+      if (route && recheck) hit((process.env.AERO_FRESH ? 'fresh-' : 'safe-') + scenario + '-receipt-proof')
+      const thin = truncated || masked || terminal || (['truncated', 'delegate-truncated'].includes(variant) && !recheck)
+      const logs = (thin ? trade.logs.filter((l) => l.topics[0] === TOPIC.Transfer) : trade.logs)
+        .map(l => ({ ...l, transactionHash: hash, transactionIndex: 0, removed: false, blockNumber: BigInt(trade.block), blockHash }))
+      return { logs, transactionHash: hash, from: trade.from, to: variant === 'entry' && recheck ? dust : trade.to,
+        blockHash, status: 'success', transactionIndex: 0, blockNumber: BigInt(trade.block), gasUsed: 100000n, effectiveGasPrice: 40000000n }
     },
     async getCode({ address }) {
       if (address === gauge) return '0x363d3d373d3d3d363d73' + Object.keys(CHAINS.base.gaugeImpls)[0].slice(2) + '0'.repeat(30)
       return '0x'
     },
     async getBalance({ address, blockNumber }) {
-      if (raw && k === 'base' && address === a && blockNumber < trade.block) return gas
+      if (raw && !operator && k === 'base' && address === a && blockNumber < trade.block) return gas
       if (k === 'arc' && address === a && blockNumber === 87401n) hit('last-at-cutoff')
       if (k === 'eth' && address === a && blockNumber === 4600n && process.argv[1]?.endsWith('invariants.test.mjs')) {
         hit('rechecked')
@@ -251,7 +277,10 @@ for (const c of Object.values(CHAINS)) {
       switch (functionName) {
         case 'balanceOf':
           if (scenario === 'external-incoming' && args[0] === b && k === 'base' && address === USDC && n >= base - 25) return 107_000000n
-          if (collect && args[0] === b && k === 'base' && address === USDC && n >= trade.block) return payout + extra
+          if (collect && k === 'base' && address === USDC && n >= trade.block) {
+            if (args[0] === destination) return (self ? 500_000000n : 0n) + payout + extra
+            if (variant === 'outgoing' && args[0] === a) return 500_000000n - 1n
+          }
           if (args[0] === b && k === 'base' && address === USDC && scenario === 'between' && n >= base - 25) return 125_000000n
           if (args[0] !== a) return 0n
           if (scenario === 'omit-op' && k === 'op' && address === opUsd && n === 22600) return 1n
@@ -265,6 +294,7 @@ for (const c of Object.values(CHAINS)) {
               if (rawSwap && n >= trade.block) return { in: 3200_000000n, out: 2800_000000n, split: 3000_000000n }[rawSwap[1]]
               if (swaps && n >= base - 25) return 3020_000000n
             }
+            if (masked && address === WETH && n < trade.block) return 40_000000000000000n
             if (address === WETH && swaps && n < base - 25) return 10n ** 18n
             if (address === AERO && scenario === 'reward' && n >= base - 25) return 5n * 10n ** 18n
           }
@@ -280,6 +310,7 @@ for (const c of Object.values(CHAINS)) {
         case 'symbol': return 'UNKNOWN'
         case 'allPoolsLength': return 0n
         case 'ownerOf':
+          if (terminal && n >= trade.block) throw Error('burned')
           if (collect && n === trade.block - 1) hit('owner-before')
           if (collect && n === trade.block) hit('owner-after')
           if (wrongOwner && n >= moved.block) return b
@@ -297,11 +328,17 @@ for (const c of Object.values(CHAINS)) {
             const conflict = scenario === 'direct-collect-conflict' && closing && closingReads === 1
             if (scenario === 'direct-collect-falling-debt' && closing && closingReads > 1) owed = 93_000000n
             if (conflict) hit(process.env.AERO_FRESH ? 'fresh-conflict' : 'safe-conflict')
+            if (n === trade.block && variant === 'tokens') return [0n, ZERO, USDC, WETH, 100, -204000, -202000, liquidity - removed, 0n, 0n, 0n, 0n]
             return [0n, ZERO, WETH, USDC, 100, -204000, conflict ? -201000 : -202000, reduced ? liquidity - removed : liquidity, 0n, 0n, 0n, owed]
           }
           if (btcLp) return [0n, ZERO, wbtc, USDC, 100, 64000, 66000, liquidity, 0n, 0n, 0n, 0n]
           return [0n, ZERO, scenario.startsWith('fees-') ? wbtc : WETH, USDC, 100, -204000, -202000, liquidity, 0n, 0n, 0n, 0n]
-        case 'getPool': return pool
+        case 'getPool':
+          if (route && n === trade.block) {
+            hit((process.env.AERO_FRESH ? 'fresh-' : 'safe-') + scenario + '-factory')
+            if (variant === 'factory') return dust
+          }
+          return pool
         case 'slot0':
           if (btcLp && address === pool) return [1940685714182491852533977682922n, 63972] // sqrt(600) * 2**96
           return [address === PRICE.ethPool || address === pool ? (2n ** 96n) / 20000n : 0n, -198080]

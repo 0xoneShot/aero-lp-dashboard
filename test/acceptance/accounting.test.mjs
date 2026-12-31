@@ -89,6 +89,56 @@ for (const [kind, lp, invested, received] of [['fees', 500, 993.01, 7], ['split'
   })
 }
 
+// A router is the transaction target, never the position manager. The
+// beneficiary pays gas only when they sent the transaction. $100 of returned
+// principal must not turn into fees or a new deposit, even for an operator.
+for (const [kind, lp, cash, invested, received, profit] of [
+  ['self', 400, 607, 1000.01, 0, 6.99],
+  ['fees', 500, 507, 1000.01, 0, 6.99],
+  ['split', 400, 500, 893.01, 107, 6.99],
+  ['delegate', 400, 500, 893, 107, 7],
+]) {
+  test('routed collect ' + kind + ': prove pool payment, holder and principal on both passes', (t) => {
+    const scenario = 'direct-collect-route-' + kind
+    const { run } = rows(t, scenario)
+    for (const mode of ['fresh', 'safe']) {
+      if (mode === 'safe') run.hourly()
+      for (const marker of ['positions', 'transfers', 'receipt-proof', 'factory']) assert.ok(run.hit(mode + '-' + scenario + '-' + marker), marker)
+      for (const file of ['daily', 'summary']) {
+        const data = Object.fromEntries(run.json('out/' + file + '.json').map((r) => [r.scope, r]))
+        const figures = (r) => [r.invested_usd, r.value_usd, r.pnl_usd]
+        assert.deepEqual(figures(data.a), [invested, cash + lp, profit])
+        assert.deepEqual(figures(data.b), [2500 + received, 2500 + received, 0])
+        assert.deepEqual(figures(data.total), [kind === 'delegate' ? 3500 : 3500.01, 3507, profit])
+        assert.deepEqual([data.a.lp_usd, data.a.wallet_usd], [lp, cash])
+        if (file === 'daily') assert.deepEqual([data.a.earn_fee_usd, data.b.earn_fee_usd, data.a.lp_price_day_usd], [7, 0, 0])
+        else assert.deepEqual([data.a.earn_total_usd, data.a.fees_unclaimed_usd, data.total.to_check_count], [7, 0, 0])
+      }
+      const flows = run.json('out/flows.json').filter((f) => f.block === 56036502)
+      assert.deepEqual(flows.map((f) => [f.scope, f.kind, f.amount, f.asset, f.cp]),
+        received ? [['a', 'between', -107, 'USDC', b], ['b', 'between', 107, 'USDC', a]] : [])
+    }
+  })
+}
+
+for (const [faults, reason] of [
+  [['extra', 'outgoing', 'hidden', 'masked', 'unavailable'], /unverified direct collect/],
+  [['entry', 'manager', 'pool', 'ticks', 'recipient', 'tokens'], /unverified direct collect/],
+  [['id', 'duplicate', 'missing', 'burn', 'truncated', 'delegate-truncated'], /unverified direct collect/],
+  [['owner', 'factory', 'fork'], /unverified position history/],
+]) {
+  test('routed collect preserves the prior results for ' + faults.join(', '), (t) => {
+    const { run } = rows(t, 'normal')
+    for (const fault of faults) {
+      const scenario = 'direct-collect-route-' + fault
+      run.rejectNext(scenario, { hourly: true, reason })
+      if (['masked', 'unavailable', 'delegate-truncated'].includes(fault)) {
+        for (const mode of ['fresh', 'safe']) assert.ok(run.hit(mode + '-' + scenario + '-pool-check'))
+      }
+    }
+  })
+}
+
 for (const fault of ['wrong-owner', 'missed-decrease', 'truncated', 'short', 'short-fees', 'falling-debt', 'conflict']) {
   test('direct collect ' + fault + ': refuse both passes and keep every previous report', (t) => {
     const { run } = rows(t, 'normal')
