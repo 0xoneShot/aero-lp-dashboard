@@ -2009,6 +2009,7 @@
     const urls = RPCS[chain] ?? RPCS.base;
     let err;
     for (let k = 0; k < urls.length; k++) {
+      if (dash.addressEditing?.()) throw new Error('Address editor is open');
       const i = ((rpcFirst[chain] ?? 0) + k) % urls.length, ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 6000);
       try {
         const r = await fetch(urls[i], { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(calls), signal: ctl.signal });
@@ -2030,6 +2031,7 @@
   };
   // One read at a time; a caller during a read waits for it.
   function readLive() {
+    if (dash.addressEditing?.()) return Promise.resolve();
     const S = dash.data('summary');
     if (liveBusy) return liveBusy;
     if (S.status !== 'ok' || !S.data.length) return Promise.resolve();
@@ -2053,6 +2055,7 @@
         const out = await rpcBatch(chain, qs.map(([, q], id) => ({ jsonrpc: '2.0', id, method: 'eth_call', params: [{ to: q.address, data: '0x3850c7bd' }, 'latest'] })));
         return qs.map(([k, q], i) => [k, slot0(out[i], q.invert, q.scale)]);
       }));
+      if (dash.addressEditing?.()) return;
       const hourly = S.data[0].eth_usd;
       const res = Object.fromEntries(read.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])).filter(([, x]) => x.price > hourly / 2 && x.price < hourly * 2));
       if (!res[`base:${ref}`]) throw new Error('no reference price');
@@ -2063,6 +2066,7 @@
       live = { ref: refPx, btc: liveBtc, pools: res, at: Date.now(), partial: Object.keys(res).length < want.size };
       liveFailed = false;
     } catch (e) {
+      if (dash.addressEditing?.()) return;
       liveFailed = true;
       if (live && Date.now() - live.at > LIVE_STALE) live = null;
     }
@@ -2475,7 +2479,7 @@
   }
 
   async function readHelperQuote(force) {
-    if (!$('helper').open) return;
+    if (!$('helper').open || dash.addressEditing?.()) return;
     const p = helperPool();
     const maxAge = p.id === 'eth-usdc' ? 30000 : 12000;
     const fromLive = helperFromLive(p);
@@ -2502,6 +2506,7 @@
           if (v > p.minP && v < p.maxP && Number.isFinite(v)) { P = v; break; }
         } catch {}
       }
+      if (dash.addressEditing?.()) return;
       if (!(P > 0)) throw new Error('no quote');
       helperQuotes[p.id] = { P, at: Date.now(), err: false };
     } catch {

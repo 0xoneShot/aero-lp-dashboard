@@ -328,3 +328,60 @@ test('wallet edit returns to the dashboard without changing the selection', { ti
   await at('#k-invested').filter({ hasText: '现值 $2,500，投入 $2,500' }).waitFor()
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('aero-addresses'))), [b])
 })
+
+
+for (const scenario of ['forward then reload', 'three idle minutes in the editor']) {
+  test('wallet edit preserves the view through ' + scenario, { timeout: 35_000 }, async (t) => {
+    const origin = await serve(t, replay(t, 'late').build())
+    const page = await localPage(t)
+    await page.clock.install({ time: new Date('2027-01-02T04:01:00Z') })
+    const reads = []
+    await page.context().route('**/*', (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (['fetch', 'xhr'].includes(request.resourceType())) reads.push(url.origin === origin ? 'view' : 'quote')
+      return url.origin === origin ? route.continue() : route.fulfill({ json: [] })
+    })
+    const at = (selector) => page.locator(selector)
+    const stored = () => page.evaluate(() => Object.fromEntries(
+      Object.entries(localStorage).filter(([key]) => key.startsWith('aero-'))))
+    await page.goto(origin)
+    const wallets = [a, b].join('\n')
+    await at('#gate-input').fill(wallets)
+    await at('#gate-go').click()
+    await at('.lp-scope button').filter({ hasText: 'Alpha' }).click()
+    const alpha = at('#k-invested').filter({ hasText: '现值 $1,007，投入 $1,000' })
+    await alpha.waitFor()
+    await page.waitForLoadState('networkidle')
+    const asOf = await at('#lp-asof').innerText()
+    const before = await stored()
+    const start = reads.length
+
+    await at('#site-switch').click()
+    await at('#gate-input').fill(b)
+    if (scenario === 'three idle minutes in the editor') {
+      await page.clock.fastForward(181_000)
+      await page.waitForLoadState('networkidle')
+      assert.deepEqual(reads.slice(start), [], 'idle editor should make no report or quote requests')
+    }
+    await at('#gate-input').press('Escape')
+    await alpha.waitFor()
+    await page.waitForFunction(() => !history.state?.aeroAddressEdit)
+    assert.deepEqual(reads.slice(start), [], 'opening and cancelling should make no requests')
+    if (scenario === 'forward then reload') {
+      await page.goForward()
+      await alpha.waitFor()
+      await page.reload()
+      await alpha.waitFor()
+      assert.equal(await at('#gate-input').isVisible(), false)
+    } else {
+      const nextView = page.waitForRequest((request) => request.url().startsWith(origin + '/data/'))
+      await page.clock.fastForward(180_000)
+      await nextView
+      await page.waitForLoadState('networkidle')
+      await alpha.waitFor()
+    }
+    assert.deepEqual(await stored(), before)
+    assert.equal(await at('#lp-asof').innerText(), asOf)
+  })
+}

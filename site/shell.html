@@ -222,7 +222,11 @@
       fire()
     }
     // Each explicit load supersedes earlier refreshes. A cancelled load cannot change the view.
-    let seq = 0
+    let seq = 0, addressEditing = false
+    function setAddressEditing(on) {
+      addressEditing = on
+      if (on) seq++ // Discard any already-started report refresh.
+    }
     async function load(list, active) {
       const my = ++seq
       const view = await openView(list)
@@ -237,7 +241,7 @@
     // Resolves to false when the data could not be fetched.
     async function reload() {
       const list = current, my = seq
-      if (!list) return false
+      if (!list || addressEditing) return false
       try {
         const view = await openView(list)
         if (my !== seq || list !== current) return true // the addresses changed meanwhile
@@ -262,6 +266,8 @@
       scopes: () => (store.summary.status === 'ok' ? store.summary.data.map((r) => ({ key: r.scope, label: r.scope_label })) : []),
       colors: ['var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'var(--series-4)', 'var(--series-5)', 'var(--series-6)'],
       refresh: reload,
+      setAddressEditing,
+      addressEditing: () => addressEditing,
       setLink() {},
       exists,
       request,
@@ -332,17 +338,23 @@
     // A confirmed change invalidates operations tied to the previous view.
     let gen = 0, edit = null
 
+    function editHistoryState() {
+      const scopeIndex = dash.scopes().findIndex(({ key }) => key === dash.params().scope)
+      return { aeroAddressEdit: true, scopeIndex }
+    }
     function closeEdit() {
       if (!edit) return
       const goBack = history.state?.aeroAddressEdit === true
       finishEdit()
       if (goBack) {
-        history.replaceState({ aeroAddressEdit: true }, '')
+        // Forward may show this entry again. Keep the current scope for a later reload.
+        history.replaceState(editHistoryState(), '')
         history.back()
       }
     }
     function finishEdit() {
       edit = null
+      dash.setAddressEditing(false)
       track.onclick = null
       track.disabled = false
       track.hidden = true
@@ -740,11 +752,11 @@
       if (!dash.current() || edit) return
       // A marker without the draft lets Back dismiss the editor. Forward/reload
       // only restores the dashboard, since drafts are kept in memory.
-      const scopeIndex = dash.scopes().findIndex(({ key }) => key === dash.params().scope)
-      const state = { aeroAddressEdit: true, scopeIndex }
+      const state = editHistoryState()
       if (history.state?.aeroAddressEdit === true) history.replaceState(state, '')
       else history.pushState(state, '')
       edit = {}
+      dash.setAddressEditing(true)
       input.value = ''
       track.onclick = null
       backButton.hidden = false
