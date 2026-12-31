@@ -7,6 +7,7 @@ import path from 'node:path'
 import { client, clientOf, pmap } from '../lib/rpc.mjs'
 import { scan } from '../lib/scan.mjs'
 import { reconcileBalances, reconcileEvent } from '../lib/reconcile.mjs'
+import { linkDirectCollects } from '../lib/collect.mjs'
 import { buildLedger, isExternal, owedPrincipal, positionsAt, gaugesAt, accountKind } from '../lib/ledger.mjs'
 import { escrowByAsset } from '../lib/orders.mjs'
 import { matchCrossChain } from '../lib/crosschain.mjs'
@@ -482,6 +483,10 @@ for (const w of WALLETS) {
   check(CHAINS.base, state, snaps[w.key], balanceBlocks)
   for (const x of Object.values(ext)) check(x.chain, x.state, x.snaps[w.key], [x.chain.scanFromBlock, ...x.at.values()])
 }
+for (const chain of Object.values(CHAINS)) {
+  const receipts = stateFor(chain.key === 'base' ? state : ext[chain.key].state, BASE_READY).txs
+  await linkDirectCollects({ chain, wallets: BASE_READY, ledger, receipts, pairOf, overrides })
+}
 // One snapshot per wallet and moment for every chain: another chain's balances (its native ETH adding
 // to ETH) and positions join Base's, each position keeping its chain and that chain's block; `parts`
 // keeps each chain's own snapshot.
@@ -694,7 +699,7 @@ for (const w of WALLETS) {
     const g = byBlock.get(k) ?? { block: e.block, chain: e.chain, net: 0, gross: 0, hashes: [], review: false }
     // A swap against an unpriced token has its other side valued at $0, so it cannot net to zero.
     for (const leg of e.legs) if (leg.cls === 'internal' && !leg.unpricedSwap) { const v = valueOf(leg.asset, leg.amount, p); g.net += v; g.gross += Math.abs(v) }
-    for (const leg of e.legs) if (leg.fromOrder) g.net -= valueOf(leg.asset, leg.amount, p)
+    for (const leg of e.legs) if (leg.fromOrder || leg.viaCollect) g.net -= valueOf(leg.asset, leg.amount, p)
     for (const [asset, amount] of escrowIn.get(e.hash) ?? []) g.net += valueOf(asset, amount, p)
     for (const x of lpEvents.filter((y) => y.hash === e.hash)) g.net += x.type === 'increase' ? x.usd : -x.usd
     // Principal removed but left in the position, or collected later: what the position owes changes

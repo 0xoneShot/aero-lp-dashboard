@@ -44,6 +44,9 @@ test('decrypt, change scope, lose a view, switch wallets mid-refresh and age a l
   const recovered = replay(t, 'recovered')
   assert.ok(recovered.hit('retried'))
   const restored = recovered.build()
+  const linked = replay(t, 'direct-collect')
+  linked.rejectNext('direct-collect-extra')
+  const collected = linked.build()
   const dir = run.build()
   const origin = await serve(t, dir)
   const browser = await chromium.launch({
@@ -67,6 +70,9 @@ test('decrypt, change scope, lose a view, switch wallets mid-refresh and age a l
     const req = route.request(), url = req.url(), body = req.postData() ?? ''
     const request = (url + body + JSON.stringify(req.headers())).toLowerCase()
     if ([a, b].some((addr) => request.includes(addr.slice(2)))) errors.push('address in request')
+    if (mode === 'collect' && url.startsWith(origin + '/data/')) {
+      return route.fulfill({ path: path.join(collected, 'data', path.basename(url)) })
+    }
     if (url === single) {
       if (mode === 'missing') return route.fulfill({ status: 404 })
       if (mode === 'recovered') return route.fulfill({ path: path.join(restored, 'data', path.basename(single)) })
@@ -160,5 +166,21 @@ test('decrypt, change scope, lose a view, switch wallets mid-refresh and age a l
   await at('#lp-asof.lp-neg').filter({ hasText: '3 小时没更新' }).waitFor()
   await see('#k-pnl', '$0.00')
   await see('#k-invested', '现值 $2,500，投入 $2,500')
+
+  // The pool paid B directly. A subsequent ambiguous receipt must not replace
+  // any of these figures in the encrypted site.
+  live = false
+  mode = 'collect'
+  await at('#site-switch').click()
+  await enter([a, b].join('\n'))
+  await see('#k-invested', '现值 $3,507，投入 $3,500')
+  await see('#k-pnl', '+$6.99')
+  await at('.lp-scope button').filter({ hasText: 'Alpha' }).click()
+  await see('#k-invested', '现值 $900，投入 $893')
+  await see('#k-pnl', '+$6.99')
+  await see('#k-earn', '$7.00')
+  await at('.lp-scope button').filter({ hasText: 'Beta' }).click()
+  await see('#k-invested', '现值 $2,607，投入 $2,607')
+  await see('#k-pnl', '$0.00')
   assert.deepEqual(errors, [])
 })

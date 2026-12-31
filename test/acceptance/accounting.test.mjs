@@ -44,6 +44,28 @@ test('opening $800 + deposit $200, $500 moved to LP, $7 fees still uncollected',
   assert.equal(daily.a.idle_day_usd, 0)
 })
 
+test('direct collect: only the LP owner earns the fee when the pool pays another wallet', (t) => {
+  const { daily, summary, run } = rows(t, 'direct-collect')
+  assert.ok(run.hit('logs') && run.hit('fresh-receipt'))
+  for (const data of [daily, summary]) {
+    const figures = (r) => [r.invested_usd, r.value_usd, r.pnl_usd]
+    // A holds $500 cash and $400 LP. Only A paid $0.01 of gas.
+    assert.deepEqual(figures(data.a), [893.01, 900, 6.99])
+    assert.deepEqual(figures(data.b), [2607, 2607, 0])
+    assert.deepEqual(figures(data.total), [3500.01, 3507, 6.99])
+    assert.equal(data.a.lp_usd, 400)
+  }
+  assert.equal(daily.a.earn_fee_usd, 7)
+  assert.equal(daily.b.earn_fee_usd, 0)
+  assert.equal(summary.a.fees_unclaimed_usd, 0)
+  assert.equal(summary.total.to_check_count, 0)
+  const payments = run.json('out/flows.json').filter((f) => f.block === 56036502)
+  assert.deepEqual(payments.map((f) => [f.scope, f.kind, f.amount, f.asset, f.cp]),
+    [['a', 'between', -107, 'USDC', b], ['b', 'between', 107, 'USDC', a]])
+  run.rejectNext('direct-collect-missing', { hourly: true, reason: /unverified direct collect/ })
+  assert.ok(run.hit('safe-receipt'))
+})
+
 test('a dropped deposit cannot replace the last good output or advance the hourly scan', (t) => {
   const good = rows(t, 'normal')
   good.run.rejectNext('omit-deposit', { hourly: true })
@@ -189,6 +211,9 @@ for (const [scenario, reason] of Object.entries({
   'omit-deposit': 'wallet balance', 'omit-withdraw': 'wallet balance', 'omit-op': 'wallet balance',
   'offset-days': 'wallet balance', partial: 'incomplete wallet scan', 'mixed-lp': 'one-sided internal',
   'mixed-swap': 'ambiguous payment', 'routed-swap': 'ambiguous payment', 'mixed-dust': 'ambiguous payment',
+  'direct-collect-extra': 'unverified direct collect',
+  'direct-collect-no-decrease': 'unverified direct collect', 'direct-collect-no-manager': 'unverified direct collect',
+  'direct-collect-wrong-id': 'unverified direct collect',
 })) {
   test(scenario + ': incomplete or ambiguous evidence must not produce an accounting result', (t) => {
     const run = replay(t, scenario)

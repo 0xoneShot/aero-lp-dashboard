@@ -3,6 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildLedger, owedPrincipal, positionsAt, gaugesAt, isExternal, accountKind } from '../lib/ledger.mjs'
 import { reconcileEvent } from '../lib/reconcile.mjs'
+import { linkDirectCollects } from '../lib/collect.mjs'
 import { costLinks } from '../lib/alerts.mjs'
 import { escrowAt, cowOrder } from '../lib/orders.mjs'
 import { TOPIC } from '../lib/abi.mjs'
@@ -39,6 +40,54 @@ function ledgerOf(txs, { eoas = [], overrides = {}, wallets = WALLETS, seed = []
   return buildLedger(state, (a) => (eoa.has(a) ? 'eoa' : 'contract'), { gaugeOk: (a) => a === GAUGE, overrides, wallets, seed })
 }
 const legsOf = (L, k, hash) => L[k].events.find((e) => e.hash === hash)?.legs.map((g) => `${g.asset === 'ETH' ? 'ETH' : g.asset.slice(0, 6)}:${g.amount}:${g.cls}${g.review ? ':review' : ''}`) ?? []
+
+test('direct collect needs matching ownership, ticks, token amounts, order and a unique payout', async () => {
+  const pair = { pool: POOL, tickLower: 100, tickUpper: 200, token0: WETH, token1: USDC }
+  const range = (topic) => [topic, pad(NPM), num(100), num(200)]
+  const pool = { address: POOL, topics: range(TOPIC.PoolCollect), data: words(WB, 3, 7) }
+  const manager = collect(1, WB, 3, 7)
+  const pay0 = transfer(WETH, POOL, WB, 3), pay1 = transfer(USDC, POOL, WB, 7)
+  const payout = [pay0, pay1, pool, manager]
+  async function check(logs, { gauge, wallet = WA, overrides = {}, prior = [], other = [] } = {}) {
+    const receipt = { hash: 'tx', from: WA, to: NPM, block: 101, status: 'success', logs: logs.map((l, logIndex) => ({ ...l, logIndex })) }
+    const ledger = ledgerOf([...prior, receipt], { seed: [{ wallet, npm: NPM, tokenId: '1', gauge }, ...other], overrides })
+    for (const w of WALLETS) for (const e of ledger[w.key].events) Object.assign(e, { chain: 'base', chainBlock: e.block })
+    const chain = CHAINS.base
+    await linkDirectCollects({ chain, wallets: WALLETS, ledger, receipts: { tx: receipt }, pairOf: () => pair, overrides })
+    for (const w of WALLETS) for (const e of ledger[w.key].events) {
+      const paired = (xs) => xs.map((x) => ({ ...x, ...pair }))
+      const flows = e.legs.filter((g) => isExternal(g.cls)).map((g) => ({ ...g, kind: g.cls, chain: 'base', hash: e.hash, block: e.block }))
+      reconcileEvent(e, { chain, wallet: w, flows, liquidity: paired(e.lp), fees: paired(e.fees), owed: paired(e.owed), orders: [] })
+    }
+    return ledger
+  }
+  const direct = await check(payout)
+  assert.deepEqual(direct.a.events[0].legs.map((g) => [g.cls, g.cp, g.amount]), [['between', WB, -3n], ['between', WB, -7n]])
+  assert.deepEqual(direct.b.events[0].legs.map((g) => [g.cls, g.cp, g.amount]), [['between', WA, 3n], ['between', WA, 7n]])
+  const prior = [{ hash: 'before', logs: [decrease(1, 2, 0, 5)] }]
+  const later = (await check(payout, { prior })).a.events.at(-1)
+  assert.equal(later.owed[0].amount1, -5n)
+  assert.deepEqual(later.fees.map((f) => [f.amount0, f.amount1]), [[3n, 2n]])
+  // An approved operator sending the owner their own fees makes no transfer.
+  const own = await check(payout, { wallet: WB })
+  assert.deepEqual(own.b.events[0].legs.map((g) => g.cls), ['internal', 'internal'])
+  for (const options of [{ gauge: GAUGE }, { overrides: { tx: { a: 'transfer' } } }, { overrides: { tx: { b: 'transfer' } } }]) {
+    await assert.rejects(check(payout, options), /unverified direct collect/)
+  }
+  const burn = { address: POOL, topics: range(TOPIC.PoolBurn), data: words(2, 0, 5) }
+  // An apparent operator collection cannot explain a different owner's decrease.
+  await assert.rejects(check([burn, decrease(1, 2, 0, 5), pay0, pay1, pool, collect(2, WB, 3, 7)],
+    { other: [{ wallet: WB, npm: NPM, tokenId: '2' }] }), /unverified direct collect/)
+  for (const logs of [
+    [pay0, pay1, { ...pool, address: FAKE }, manager], [pay0, pay1, { ...pool, data: words(WA, 3, 7) }, manager],
+    [pay0, pay1, { ...pool, topics: [TOPIC.PoolCollect, pad(NPM), num(99), num(200)] }, manager],
+    [pay0, pay1, { ...pool, topics: [TOPIC.PoolCollect, pad(FAKE), num(100), num(200)] }, manager],
+    [pay0, transfer(USDC, POOL, WB, 6), pool, manager], [pay0, transfer(USDC, FAKE, WB, 7), pool, manager],
+    [pay1, pool, manager], [pay0, pay1, manager, pool], [...payout, pool], [...payout, manager],
+    [...payout, transfer(USDC, WA, EOA, 1)], [...payout, burn, decrease(1, 2, 0, 5)],
+    [burn, decrease(1, 2, 0, 6), ...payout], [decrease(1, 2, 0, 5), ...payout],
+  ]) await assert.rejects(check(logs), /unverified direct collect/)
+})
 
 test('principal removed in one transaction and collected in a later one is not a fee', () => {
   const L = ledgerOf([

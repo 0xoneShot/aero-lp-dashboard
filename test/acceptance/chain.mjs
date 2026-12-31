@@ -1,8 +1,8 @@
 // Preloaded only in replay.mjs's disposable processes, including the real scan checks.
-// Never forward a request. Model log queries for quiet blocks and a synthetic Base swap.
+// Never forward a request. Model log queries for quiet blocks and synthetic Base receipts.
 import fs from 'node:fs'
 import assert from 'node:assert/strict'
-import { ContractFunctionZeroDataError } from 'viem'
+import { ContractFunctionZeroDataError, toEventSelector } from 'viem'
 import { a, b } from './replay.mjs'
 
 assert.equal(process.cwd(), process.env.TMPDIR)
@@ -44,8 +44,10 @@ const pool = '0x' + 'c'.repeat(40), sender = '0x' + 'd'.repeat(40)
 const npm = Object.keys(CHAINS.base.npms)[0]
 const gauge = '0x' + 'f'.repeat(40)
 const staked = scenario === 'accrued'
-const raw = /^scan-(in|out|split)-(in|out)$/.exec(scenario)
-const swaps = raw || ['swap', 'mixed-swap', 'mixed-dust', 'routed-swap'].includes(scenario)
+const rawSwap = /^scan-(in|out|split)-(in|out)$/.exec(scenario)
+const collect = scenario.startsWith('direct-collect')
+const raw = Boolean(rawSwap || collect)
+const swaps = rawSwap || ['swap', 'mixed-swap', 'mixed-dust', 'routed-swap'].includes(scenario)
 const noTx = scenario === 'quiet' || scenario === 'empty'
 const token = (chain, symbol) => Object.keys(chain.tokens).find((k) => chain.tokens[k].symbol === symbol)
 const opUsd = token(CHAINS.op, 'USDC'), btc = token(CHAINS.base, 'cbBTC')
@@ -63,15 +65,37 @@ const tx = (block, from, to, logs) => ({
   gasCost: '0', eth: {}, logs: logs.map((l, logIndex) => ({ ...l, logIndex })),
 })
 
-// Leave the swap outside the saved scan. Discover it through nonce, logs and receipt.
+// Leave the transaction outside the saved scan. Discover it through nonce, logs and receipt.
 // Opening gas covers exactly one $0.01 fee. A split fill pays the same total as a single fill.
 const dust = '0x' + 'e1'.repeat(20)
 const gas = 4_000_000_000_000n
-const trade = raw && tx(base - 25, a, pool, [
+// Remove $100 of liquidity (ceil(1e8 / (1.0001**-101000 - 1.0001**-102000))).
+// The manager directs the pool to pay this and $7 in fees straight to B.
+const removed = 25568743857769n
+const payout = 107_000000n
+const poolTopic = toEventSelector('Collect(address,address,int24,int24,uint128,uint128)')
+const burnTopic = toEventSelector('Burn(address,int24,int24,uint128,uint256,uint256)')
+const tick = (v) => hex(BigInt.asUintN(256, BigInt(v)))
+const extra = scenario === 'direct-collect-extra' ? 1n : 0n
+const trade = collect ? tx(base - 25, a, npm, [
+  { address: pool, topics: [burnTopic, hex(npm), tick(-204000), tick(-202000)], data: hex(removed, 0, 100_000000) },
+  ...(scenario === 'direct-collect-no-decrease' ? [] : [
+    { address: npm, topics: [TOPIC.DecreaseLiquidity, hex(1)], data: hex(removed, 0, 100_000000) },
+  ]),
+  { address: pool, topics: [burnTopic, hex(npm), tick(-204000), tick(-202000)], data: hex(0, 0, 0) },
+  send(USDC, pool, b, payout),
+  ...(extra ? [send(USDC, sender, b, extra)] : []),
+  ...(scenario === 'direct-collect-missing' ? [] : [{
+    address: pool, topics: [poolTopic, hex(npm), tick(-204000), tick(-202000)], data: hex(b, 0, payout),
+  }]),
+  ...(scenario === 'direct-collect-no-manager' ? [] : [
+    { address: npm, topics: [TOPIC.Collect, hex(scenario === 'direct-collect-wrong-id' ? 2 : 1)], data: hex(b, 0, payout) },
+  ]),
+]) : rawSwap && tx(base - 25, a, pool, [
   send(WETH, a, pool, 10n ** 18n),
-  send(USDC, pool, a, raw[1] === 'split' ? 2300_000000 : 2500_000000),
-  raw[1] === 'out' ? send(USDC, a, sender, 200_000000) : send(USDC, raw[1] === 'split' ? pool : sender, a, 200_000000),
-  raw[2] === 'out' ? send(dust, a, pool, 1n) : send(dust, pool, a, 1n),
+  send(USDC, pool, a, rawSwap[1] === 'split' ? 2300_000000 : 2500_000000),
+  rawSwap[1] === 'out' ? send(USDC, a, sender, 200_000000) : send(USDC, rawSwap[1] === 'split' ? pool : sender, a, 200_000000),
+  rawSwap[2] === 'out' ? send(dust, a, pool, 1n) : send(dust, pool, a, 1n),
 ])
 
 if (process.env.SEED) {
@@ -157,7 +181,7 @@ for (const c of Object.values(CHAINS)) {
     },
     async getTransaction({ hash }) {
       assert.equal(hash, trade.hash)
-      return { from: a, to: pool, input: trade.selector, value: 0n }
+      return { from: a, to: trade.to, input: trade.selector, value: 0n }
     },
     async getTransactionReceipt({ hash }) {
       assert.equal(hash, trade.hash)
@@ -183,23 +207,25 @@ for (const c of Object.values(CHAINS)) {
     },
     async simulateContract({ functionName }) {
       assert.equal(functionName, 'collect')
+      if (collect) return { result: [0n, 0n] }
       return { result: [scenario.startsWith('fees-') ? 100000n : 0n, scenario === 'changed' ? 17_000000n : 7_000000n] }
     },
     async readContract({ functionName, address, args, blockNumber }) {
       const n = Number(blockNumber)
       switch (functionName) {
         case 'balanceOf':
+          if (collect && args[0] === b && k === 'base' && address === USDC && n >= trade.block) return payout + extra
           if (args[0] === b && k === 'base' && address === USDC && scenario === 'between' && n >= base - 25) return 125_000000n
           if (args[0] !== a) return 0n
           if (scenario === 'omit-op' && k === 'op' && address === opUsd && n === 22600) return 1n
           if (k === 'base') {
             if (scenario === 'unpriced-fill' && address === dust && n >= base - 25) return 3n
-            if (raw && address === dust) return (n < trade.block) === (raw[2] === 'out') ? 1n : 0n
+            if (rawSwap && address === dust) return (n < trade.block) === (rawSwap[2] === 'out') ? 1n : 0n
             if (address === USDC) {
               if (noTx) return scenario === 'empty' ? 0n : 800_000000n
               if (scenario === 'offset-days' && n >= base - 21701 && n < base - 21501) return 1000_000000n
               if (['withdraw', 'omit-withdraw', 'between', 'unpriced-fill'].includes(scenario) && n >= base - 25) return 375_000000n
-              if (raw && n >= trade.block) return { in: 3200_000000n, out: 2800_000000n, split: 3000_000000n }[raw[1]]
+              if (rawSwap && n >= trade.block) return { in: 3200_000000n, out: 2800_000000n, split: 3000_000000n }[rawSwap[1]]
               if (swaps && n >= base - 25) return 3020_000000n
             }
             if (address === WETH && swaps && n < base - 25) return 10n ** 18n
@@ -221,6 +247,7 @@ for (const c of Object.values(CHAINS)) {
         case 'deferredEmissions': return 0n
         case 'earned': return 5n * 10n ** 18n
         case 'positions':
+          if (collect && n >= trade.block) return [0n, ZERO, WETH, USDC, 100, -204000, -202000, liquidity - removed]
           if (btcLp) return [0n, ZERO, wbtc, USDC, 100, 64000, 66000, liquidity]
           return [0n, ZERO, scenario.startsWith('fees-') ? wbtc : WETH, USDC, 100, -204000, -202000, liquidity]
         case 'getPool': return pool
