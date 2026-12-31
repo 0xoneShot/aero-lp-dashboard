@@ -58,7 +58,12 @@ export function replay(t, scenario = 'normal') {
   }
   function hourly() {
     assert.ok(ok)
-    assert.equal(run([here('src/update.mjs')], { ...offline, GITHUB_ACTIONS: 'true' }).status, 0, 'hourly pass')
+    const pass = run([here('src/update.mjs')], { ...offline, GITHUB_ACTIONS: 'true' })
+    assert.equal(pass.status, 0, 'hourly pass')
+    // The optional comparison RPCs fail in this fixture. No warning text
+    // or pipeline progress can ride along with the successful cutoff.
+    assert.equal(pass.stderr, '')
+    assert.match(pass.stdout, /^\[update\] wrote out\/ as of \d{4}-\d\d-\d\d \d\d:\d\d CST\n$/)
     assert.equal(run(['--test', here('test/invariants.test.mjs')], offline).status, 0, 'hourly scan invariants')
   }
   const build = () => {
@@ -96,6 +101,28 @@ export function replay(t, scenario = 'normal') {
       for (const key of Object.keys(saved).filter((k) => k.startsWith('scan'))) assert.deepEqual(kept[key], saved[key])
       assert.deepEqual(kept['snapshots.json'], saved['snapshots.json'])
     }
+  }
+  function rejectGateway() {
+    assert.ok(ok)
+    const previous = out()
+    const vars = { ...offline, SCENARIO: 'gateway-error' }
+    assert.equal(run(['-e', ''], { ...vars, SEED: '1' }).status, 0)
+    const saved = cache()
+    const attempt = fresh(vars)
+    assert.equal(attempt.status, 1)
+    assert.equal(attempt.stderr, '')
+    assert.equal(attempt.stdout, '[update] the fresh pass failed: once more\n[update] the fresh pass failed: nothing of it is published\n')
+    assert.deepEqual(cache(), saved)
+    assert.deepEqual(out(), previous)
+    const pass = run([here('src/update.mjs')], { ...vars, GITHUB_ACTIONS: 'true' })
+    assert.equal(pass.status, 1)
+    assert.deepEqual(out(), previous)
+    const record = json('data/cache/last-error.json').text
+    assert.ok(record.includes('502: gateway-canary') && record.includes('pool-id=874931'), 'real RPC parser reached')
+    const leaked = /gateway-canary|7\.21|demo-secret|header-canary|at fake|pool-id|874931|acacacac|::warning::|https?:|file:\/\//
+    for (const stream of [pass.stdout, pass.stderr]) assert.equal(leaked.test(stream), false, 'gateway data on public stream')
+    assert.equal(pass.stdout, '')
+    assert.equal(pass.stderr, 'Update unavailable: unexpected failure\n(the whole text is in the encrypted cache: data/cache/last-error.json)\n')
   }
   // Stop the actual local update only once the scan validation child is waiting
   // for its archive balance. Its candidate would report $17 instead of $7.
@@ -137,5 +164,5 @@ export function replay(t, scenario = 'normal') {
     assert.equal(child.status, 1)
     assert.ok(child.stderr.includes('Transfer reconciliation') && child.stderr.includes(reason), 'wrong rejection reason')
   }
-  return { ok, build, json, hourly, rejectNext, interruptNext, rejectedFor, hit: (name) => fs.existsSync(file(name)) }
+  return { ok, build, json, hourly, rejectGateway, rejectNext, interruptNext, rejectedFor, hit: (name) => fs.existsSync(file(name)) }
 }

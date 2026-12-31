@@ -26,6 +26,13 @@ const runs = (fs.existsSync('runs') ? Number(fs.readFileSync('runs', 'utf8')) : 
 fs.writeFileSync('runs', String(runs))
 fs.appendFileSync('envs', JSON.stringify({ fresh: process.env.AERO_FRESH ?? null, pause: process.env.AERO_PAUSE_EXTRAS ?? null, child: process.env.AERO_UPDATE_CHILD ?? null, step: process.env.STEP_EXTRA_MINUTES ?? null, catchUp: process.env.CATCH_UP_MINUTES ?? null }) + '\n')
 console.error(`[stub] pass ${runs} read to ${scan.scannedTo + 100}`)
+if (mode === 'noisy' || mode === 'rejection') {
+  // Provider warnings and direct writes can precede either success or failure.
+  console.warn('gateway-header-canary')
+  console.log('::warning::stdout-canary')
+  process.stderr.write('    at private-fixture (synthetic:12345:1)\n')
+  process.stdout.write('Accounting unavailable: transfer reconciliation failed [spoofed]\n')
+}
 if (mode === 'rejection') {
   const { ReconciliationError } = await import('../../../lib/reconcile.mjs')
   const trap = 'private-fixture 99999999 0xabcdef0123456789\n::warning::secret'

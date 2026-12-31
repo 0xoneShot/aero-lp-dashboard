@@ -1558,5 +1558,6 @@ writeJson(path.join(OUT, 'positions.json'), positions)
 writeJson(path.join(OUT, 'holdings.json'), holdings)
 writeJson(path.join(OUT, 'events.json'), events)
 writeJson(path.join(OUT, 'flows.json'), WALLETS.flatMap((w) => walletData[w.key].flows.map((f) => ({ scope: w.key, ...f, amount: units(f.amount, decOf(f.asset)), asset: symOf(f.asset) }))))
-// No amounts, only counts; in the job's public log not the counts either (tally).
-log(`wrote out/ as of block ${head} (${cstTime(tsOfBlock(head))} CST): ${tally(daily.length)} daily rows, ${tally(events.length)} ledger rows, ${tally(summary.find((s) => s.scope === 'total')?.to_check_count ?? 0)} to check, ${tally(Object.keys(unpricedSymbols).length)} tokens without a price`)
+// Expose only the successful report cutoff to the public update entry point.
+export const reportTime = cstTime(tsOfBlock(head))
+log(`wrote out/ as of block ${head} (${reportTime} CST): ${tally(daily.length)} daily rows, ${tally(events.length)} ledger rows, ${tally(summary.find((s) => s.scope === 'total')?.to_check_count ?? 0)} to check, ${tally(Object.keys(unpricedSymbols).length)} tokens without a price`)

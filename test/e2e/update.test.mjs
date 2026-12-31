@@ -156,14 +156,20 @@ test('without a finished kept scan of this version on every chain a fresh pass d
   }
 })
 
-test('in the job a failed hourly pass says what failed without its figures', async () => {
+const failure = 'Update unavailable: unexpected failure\n'
+const notice = '(the whole text is in the encrypted cache: data/cache/last-error.json)\n'
+test('a public hourly failure keeps its stack private even on fallback and startup', async () => {
   const dir = workdir()
-  // The words and where in the code, no block or hash; the whole text goes into the cache.
-  const hourly = await update(dir, { STUB: 'fail', GITHUB_ACTIONS: 'true' })
+  const job = { GITHUB_ACTIONS: 'true' }
+  const startup = await update(dir, { ...job, AERO_CONFIG: 'invalid-private-fixture' })
+  assert.equal(startup.code, 1)
+  assert.equal(startup.out, failure)
+  const noisy = await update(dir, { ...job, STUB: 'noisy' })
+  assert.equal(noisy.code, 0)
+  assert.equal(noisy.out, '')
+  const hourly = await update(dir, { ...job, STUB: 'fail' })
   assert.equal(hourly.code, 1)
-  assert.match(hourly.out, /stub: the pass failed at block … with 0x…/)
-  assert.match(hourly.out, /at .*fixtures\/pipeline\.mjs:\d+:\d+/) // a place in the code keeps its numbers
-  assert.doesNotMatch(hourly.out, /99999999|abcdef0123456789/)
+  assert.equal(hourly.out, failure + notice)
   assert.match(JSON.parse(cacheOf(dir)['last-error.json']).text, /99999999/)
   done(dir)
 })
@@ -182,7 +188,7 @@ test('reconciliation exposes only fixed diagnostics on final public hourly failu
     const r = await update(dir, { ...job, STUB_GATE: gate })
     assert.equal(r.code, 1)
     assert.deepEqual(r.out.split('\n').filter((s) => s.includes('Accounting unavailable')), expected)
-    assert.doesNotMatch(r.out, /private-fixture|99999999|abcdef0123456789|spoofed|::warning::|::error::|134:1/)
+    assert.doesNotMatch(r.out, /private-fixture|canary|99999999|abcdef0123456789|spoofed|::warning::|::error::|134:1/)
     const saved = cacheOf(dir)
     assert.match(JSON.parse(saved['last-error.json']).text, /private-fixture/)
     assert.equal(saved['scan.json'], before['scan.json'])
@@ -329,15 +335,12 @@ test('with an address added on the page, the hourly pass runs with it in a child
   assert.match(twice.out, /running it again without them/)
   const last = JSON.parse(cacheOf(dir)['extras-health.json']).runs.at(-1)
   assert.deepEqual([last.ok, last.why], [false, 'error'])
-  // In the job too both runs say their own lines, and the one that failed says why, without its figures: only a
-  // fresh pass is hushed there (src/update.mjs HUSH), and why an hourly pass failed is looked for in this log.
+  // The public fallback still runs twice, without relaying either child's output.
   fs.rmSync(path.join(dir, 'runs'))
   const job = await update(dir, { AERO_CONFIG: ONE, STUB: 'fail-once', GITHUB_ACTIONS: 'true' })
   assert.equal(job.code, 0, job.out)
-  assert.match(job.out, /\[stub\] pass 1 read to/)
-  assert.match(job.out, /stub: the pass failed at block … with 0x…/)
-  assert.doesNotMatch(job.out, /99999999|abcdef0123456789/)
-  assert.match(job.out, /\[stub\] wrote out\//)
+  assert.equal(runsIn(dir), 2)
+  assert.equal(job.out, failure + notice + '[update] the update with the added addresses failed: running it again without them\n')
   // A fresh pass with it: one child, no run without it, no record of how it went, the cache as it was.
   const before = cacheOf(dir)
   fs.rmSync(path.join(dir, 'envs'))

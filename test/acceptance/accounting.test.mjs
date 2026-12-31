@@ -121,6 +121,12 @@ for (const [kind, lp, cash, invested, received, profit] of [
   })
 }
 
+test('gateway 502: keep injected error details out of both public update streams and preserve reports', (t) => {
+  const { run } = rows(t, 'normal')
+  run.rejectGateway()
+  assert.ok(run.hit('gateway-502'))
+})
+
 test('public hourly diagnostics distinguish route gates without exposing the receipt', (t) => {
   const { run } = rows(t, 'normal')
   for (const [variant, gate] of [['unknown-log', 'EVENT_SET'], ['context', 'CALL_CONTEXT']]) {

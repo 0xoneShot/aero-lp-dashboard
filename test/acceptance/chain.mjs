@@ -10,6 +10,12 @@ assert.ok(process.env.AERO_CONFIG && process.env.SCENARIO)
 globalThis.fetch = async (_, init) => {
   const { method, params: [filter] } = JSON.parse(init.body)
   assert.equal(method, 'eth_getLogs')
+  if (scenario === 'gateway-error') {
+    hit('gateway-502')
+    return new Response('gateway-canary 7.21 USD demo-secret\n    at fake (pool-id=874931 tx=0x' + 'ac'.repeat(32) + ')\n::warning::injected', {
+      status: 502, headers: { 'x-test-token': 'header-canary' },
+    })
+  }
   const from = Number(filter.fromBlock), through = Number(filter.toBlock)
   if (filter.address === pool && filter.topics[0] === TOPIC.PoolCollect) {
     assert.equal(from, through)
@@ -38,6 +44,11 @@ const { TOPIC } = await import('../../lib/abi.mjs')
 const { VERSION } = await import('../../lib/scan.mjs')
 const { SAMPLE_VERSION } = await import('../../lib/pools.mjs')
 const scenario = process.env.SCENARIO
+if (scenario === 'gateway-error') {
+  // Keep every RPC retry, shorten only its backoff inside this disposable process.
+  const timer = globalThis.setTimeout
+  globalThis.setTimeout = (fn, ms, ...args) => timer(fn, [300, 600, 1200, 2400, 4800, 9600].includes(ms) ? 1 : ms, ...args)
+}
 const hit = (name) => fs.writeFileSync(name, '1')
 const arrival = { late: 22605, 'on-time': 22600, midnight: 1000, 'off-grid': 22600 }[scenario]
 const bridge = { 'bridge-pending': 22605, 'bridge-settled': 22600 }[scenario]
@@ -209,7 +220,7 @@ if (process.env.SEED) {
     }
     if (scenario === 'partial' && c.key === 'op') wallets.a.behind = { cursor: c.scanFromBlock }
     fs.writeFileSync(c.files.scan, JSON.stringify({
-      version: VERSION, scannedTo: raw && c.key === 'base' ? trade.block - 1 : safe[c.key] - (c.safeLag ?? 0) - (scenario === 'omit-deposit' && c.key === 'eth' ? 1 : 0),
+      version: VERSION, scannedTo: raw && c.key === 'base' ? trade.block - 1 : safe[c.key] - (c.safeLag ?? 0) - (['omit-deposit', 'gateway-error'].includes(scenario) && c.key === 'eth' ? 1 : 0),
       wallets, txs: Object.fromEntries(txs.map((x) => [x.hash, x])),
     }))
   }

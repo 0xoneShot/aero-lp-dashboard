@@ -29,13 +29,14 @@
 //   hourly pass, and comes every ten: how far it got before it failed, which check did not pass or for which
 //   wallet, would say that a wallet had a transaction in those minutes. So a fresh pass that keeps failing is
 //   looked into by running one on one's own machine (AERO_FRESH=1 npm run update), where everything is said;
-//   the hourly pass reads the same transactions an hour at a time and says what failed (without figures) in
-//   its own log.
+//   the hourly pass reports only fixed failures and approved reconciliation gates.
+// Import before config or any pipeline dependencies.
+import { status, report, unexpected, flushAndExit, finishing } from './update-output.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { redact, redactConsole, quiet } from '../lib/redact.mjs'
+import { redact, redactConsole, localSummary } from '../lib/redact.mjs'
 import { padFor, PUBLIC_LOG } from '../lib/public.mjs'
 import { EXTRA_WALLETS, PAUSED_WALLETS, CHAINS } from '../lib/config.mjs'
 import { readHealth, writeHealth, recordRun } from '../lib/requests.mjs'
@@ -43,7 +44,7 @@ import { leaveAsFound } from '../lib/fresh.mjs'
 import { VERSION as SCAN_VERSION } from '../lib/scan.mjs'
 import { ReconciliationError } from '../lib/reconcile.mjs'
 
-const log = (...a) => console.log('[update]', ...a)
+const log = PUBLIC_LOG ? status : (line) => console.log('[update]', line)
 const started = performance.timeOrigin
 const CHILD = process.env.AERO_UPDATE_CHILD === '1'
 const FRESH = process.env.AERO_FRESH === '1'
@@ -60,10 +61,11 @@ let running = null, stopping = false
 // Ends the process with `code` once its padded time is up (lib/public.mjs padFor; a child is not padded: its
 // parent is). Whatever a request still under way throws meanwhile is nobody's any more, and is not printed.
 function end(code) {
+  finishing()
   for (const ev of ['unhandledRejection', 'uncaughtException']) process.on(ev, () => {})
-  setTimeout(() => process.stdout.write('', () => process.exit(code)), CHILD ? 0 : padFor(Date.now() - started, Number(process.env.AERO_PAD_SECONDS)))
+  setTimeout(() => flushAndExit(code), CHILD ? 0 : padFor(Date.now() - started, Number(process.env.AERO_PAD_SECONDS)))
 }
-redactConsole()
+if (!PUBLIC_LOG) redactConsole()
 // Whatever the fresh pass's own work here throws (lib/fresh.mjs: the cache could not be set aside, or not put
 // back) ends like any failure of the pass, on its padded time: Node's own report of an error nobody caught is
 // none of the sentences above. On one's own machine it is printed as well. Not tried again: after a failed
@@ -112,28 +114,32 @@ function runPipeline() {
 
 async function here() {
   try {
-    await runPipeline()
+    const { reportTime } = await runPipeline()
+    if (PUBLIC_LOG && !FRESH && typeof reportTime === 'string' && /^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(reportTime)) {
+      log('wrote out/ as of ' + reportTime + ' CST')
+    }
     // Done: calls given up on (a request still being retried) do not keep it waiting.
     end(0)
   } catch (e) {
-    const text = redact(e?.stack ?? e)
-    // In the job's public log, and wherever addresses added on the page are tracked, the whole text (which
-    // may name a wallet's blocks or positions) goes only into the encrypted cache; the log gets it without
-    // numbers. A fresh pass keeps nothing, its error neither; in the job it says nothing at all (HUSH: its
-    // parent says that it failed).
+    // Keep the redacted detail only in the existing private error record.
+    // A public fresh child emits nothing and leaves no error record.
     if (HUSH) return end(1)
+    const text = redact(e?.stack ?? e)
     if (PUBLIC_LOG || EXTRA_WALLETS.length || PAUSED_WALLETS.length) {
       if (PUBLIC_LOG && e instanceof ReconciliationError) {
         // Suppress details on the optional first attempt. Only the final
         // configured-wallet failure may name a reviewed validation gate.
         const label = EXTRA_WALLETS.length ? undefined : ReconciliationError.diagnostic(e)
-        console.error('Accounting unavailable: transfer reconciliation failed' + (label ? ' [' + label + ']' : ''))
-      } else console.error(quiet(text).split('\n').slice(0, 12).join('\n'))
+        report('Accounting unavailable: transfer reconciliation failed' + (label ? ' [' + label + ']' : ''))
+      } else if (PUBLIC_LOG) report(unexpected)
+      else console.error(localSummary(text).split('\n').slice(0, 12).join('\n'))
       if (!FRESH) {
         try {
           fs.mkdirSync(path.resolve('data/cache'), { recursive: true })
           fs.writeFileSync(path.resolve('data/cache/last-error.json'), JSON.stringify({ at: new Date().toISOString(), text }) + '\n')
-          console.error('(the whole text is in the encrypted cache: data/cache/last-error.json)')
+          const notice = '(the whole text is in the encrypted cache: data/cache/last-error.json)'
+          if (PUBLIC_LOG) report(notice)
+          else console.error(notice)
         } catch {}
       }
     } else console.error(text)
