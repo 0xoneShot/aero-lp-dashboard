@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 
 const here = (f) => fileURLToPath(new URL('../../' + f, import.meta.url))
 export const [a, b] = ['a', 'b'].map((key) => '0x' + key.repeat(40))
-const config = {
+export const config = {
   startDay: '2027-01-02', scanFromBlock: 56014926,
   wallets: [{ key: 'a', address: a, label: 'Alpha' }, { key: 'b', address: b, label: 'Beta' }],
   chains: Object.fromEntries(['eth', 'op', 'arc'].map((k) => [k, { startTs: 1798819200, scanFromBlock: 1000 }])),

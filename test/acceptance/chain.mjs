@@ -33,7 +33,7 @@ globalThis.fetch = async (url, init) => {
     fs.writeFileSync(process.env.AERO_FRESH ? 'fresh-pages.json' : 'safe-pages.json', JSON.stringify(pages))
     if (scenario === 'range-down' && ids.length > 1) throw Error('synthetic index unavailable')
     if (refused) return new Response('', { status: 502 })
-  } else if (filter.address === npm) {
+  } else if (filter.address === npm && !process.env.SEED) {
     assert.ok(collect && from >= mint.block && through <= base && through - from < 1000)
     const type = filter.topics[3] === hex(1) ? 'transfers' : 'positions'
     assert.equal(filter.topics[type === 'transfers' ? 3 : 1], hex(1))
@@ -321,7 +321,7 @@ const moved = tx(base - 35, sender, npm, [
   { address: npm, topics: [TOPIC.Transfer, hex(a), hex(b), hex(1)], data: '0x' },
 ])
 // A separate swap in the same block changes the pool, never the payer or router.
-const other = { block: trade?.block, index: 1,
+const other = { block: trade?.block, index: 1, status: 'success', from: sender, to: pool,
   hash: hex(8888), logs: [{ ...send(USDC, pool, sender, 3_000000n), logIndex: 128 }] }
 const archive = [...(opening ? [] : [mint]), ...(split && scenario !== 'direct-collect-bad-liquidity' ? [earlier] : []),
   ...(scenario === 'direct-collect-wrong-owner' ? [moved] : []), ...(raw ? [trade] : []), ...(refund && variant !== 'batch-refund-pool-gap' ? [other] : []),
@@ -336,6 +336,7 @@ if (ranges) {
     { ...l, topics: [...l.topics.slice(0, -1), id] }))
   archive.splice(0, archive.length, ...idsExpected.flatMap((id, i) =>
     [copy(mint, base - 21500 + 140 * i, id), copy(trade, base - 25 + i, id)]))
+  for (const r of archive) r.ts = time.base(r.block)
 }
 
 if (process.env.SEED) {
@@ -418,7 +419,7 @@ for (const c of Object.values(CHAINS)) {
       }
       let ts = time[k](n)
       if (scenario === 'stale' && k === 'eth' && n === tip.eth) { hit('stale'); ts -= 300 }
-      return { number: BigInt(n), hash: hex(n + 1), timestamp: BigInt(ts), transactions: raw && k === 'base' && n === trade.block ? [trade] : [] }
+      return { number: BigInt(n), hash: hex(n + 1), timestamp: BigInt(ts), transactions: ranges && k === 'base' ? archive.filter(t => t.block === n).map(t => t.hash) : raw && k === 'base' && n === trade.block ? [trade] : [] }
     },
     async getTransactionCount({ address, blockNumber }) {
       return k === 'base' && address === a ? (raw && !operator && blockNumber >= trade.block ? 2 : 1) : 0
@@ -437,6 +438,12 @@ for (const c of Object.values(CHAINS)) {
       return { from: trade.from, to: trade.to, input, value: 0n }
     },
     async getTransactionReceipt({ hash }) {
+      if (ranges && k === 'base') {
+        const r = archive.find(t => t.hash === hash)
+        const identity = { transactionHash: hash, transactionIndex: r.index, blockHash: hex(r.block + 1), blockNumber: BigInt(r.block) }
+        return { ...identity, from: r.from, to: r.to, status: 'success', gasUsed: 0n, effectiveGasPrice: 1n,
+          logs: r.logs.map(l => ({ ...structuredClone(l), ...identity, removed: false })) }
+      }
       assert.equal(hash, trade.hash)
       hit(process.env.AERO_FRESH ? 'fresh-receipt' : 'safe-receipt')
       // The independent index still contains both Collect events.
@@ -599,3 +606,6 @@ if (process.env.SEED && ['opening', 'recovered'].includes(scenario)) {
   assert.equal((await pricesAt(56014926))[BTC_FEED], null)
   await savePrices(56014926)
 }
+
+// Synthetic source only. The offline player never imports this module.
+export { archive, npm, pool, gauge, router, opUsd, base }
