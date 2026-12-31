@@ -29,11 +29,11 @@ const input = commands('0x2627', [remove, pay])
 // The sub-check receives the complete ordered logs. The surrounding scan,
 // actual token payments and previous report retention run in acceptance/.
 async function verify({ id = 8453, npm = manager, to = router, sender = owner, tx = {},
-  logs = [...withdrawal, ...payout, footer], read = true, fail = false } = {}) {
+  logs = [...withdrawal, ...payout, footer], read = true, fail = false, snapshots } = {}) {
   const chain = { id, npms: { [npm]: { factory } }, strategy: { [router]: true }, weth, tokens: { [weth]: {} } }
   const receipt = { hash, ts: 100, block: 99, index: 3, from: sender, to, selector }
   let requests = 0
-  const evidence = { read: (fn) => { requests++; return fn() }, client: {
+  const evidence = { snapshots, read: (fn) => { requests++; return fn() }, client: {
     getTransaction: ({ hash: key }) => {
       if (fail) throw Error('secret-canary\n::warning::injected')
       return { hash: key, blockHash, blockNumber: 99n, transactionIndex: 3, chainId: id, value: 0n, from: owner, to, input, ...tx }
@@ -113,4 +113,85 @@ test('unknown emitters and mixed extra families stay unknown, recognized familie
     assert.equal(ReconciliationError.diagnostic(new ReconciliationError('secret-canary', gate)),
       code + ' lib/collect.mjs#linkDirectCollects')
   }
+})
+
+const paid = { ...payout[0], topics: [TOPIC.PoolCollect, words(manager), words(10), words(20)] }
+const held = { npm: manager, tokenId: '9', pool, tickLower: 10, tickUpper: 20 }
+const observed = (...positions) => new Map([[owner, { 99: { positions } }]])
+const observation = { address: pool, topics: [toEventSelector('IncreaseObservationCardinalityNext(uint16,uint16)')], data: words(1, 2) }
+const auth = { address: manager, topics: [approval, words(owner), words(router), words(9)], data: '0x' }
+const unrecognized = { address: other, topics: [words(44)], data: 'private-canary\n::warning::injected' }
+
+async function label(extra, snapshots = observed(held), gate = 'EVENT_SET') {
+  const proof = await verify({ logs: [paid, marker, claim, ...extra], read: false, snapshots })
+  assert.deepEqual(proof, { gate })
+  const error = new ReconciliationError('private-canary', proof.gate, proof)
+  const prefix = gate + ' lib/collect.mjs#linkDirectCollects '
+  const result = ReconciliationError.diagnostic(error)
+  assert.ok(result.startsWith(prefix))
+  assert.equal(JSON.stringify(error), '{}')
+  return result.slice(prefix.length)
+}
+
+test('pool evidence requires this position, manager, emitter and both ticks without any reads', async () => {
+  assert.equal(await label([observation]), 'role=POOL family=OBSERVATION multiple=false unknown=false funds=false constraint=SINGLE_KNOWN')
+  const unverified = 'role=OTHER family=NONE multiple=false unknown=true funds=false constraint=ROLE_OR_ABI'
+  for (const update of [{ tokenId: '11' }, { npm: other }, { pool: other }, { tickLower: 1 }, { tickUpper: 30 }]) {
+    assert.equal(await label([observation], observed({ ...held, ...update })), unverified)
+  }
+  assert.equal(await label([observation], observed(held, { ...held, pool: other })), unverified)
+  assert.equal(await label([{ ...observation, address: other }]), unverified)
+  assert.equal(await label([{ ...observation, data: words(2, 1) }]),
+    'role=POOL family=NONE multiple=false unknown=true funds=false constraint=ROLE_OR_ABI')
+  assert.equal(await label([{ ...unrecognized, address: router }]),
+    'role=ROUTER family=NONE multiple=false unknown=true funds=false constraint=UNKNOWN_ONLY')
+})
+
+test('financial families retain the funds flag through mixed gates, unknowns and repetitions', async () => {
+  const movements = [
+    ['MANAGER', 'LIQUIDITY', 'EVENT_POSITION', { address: manager, topics: [TOPIC.IncreaseLiquidityV3, words(9)], data: words(1, 2, 3, 4, 5) }],
+    ['OTHER', 'WRAP', 'EVENT_TOKEN', { address: weth, topics: [TOPIC.WethWithdrawal, words(owner)], data: words(2) }],
+    ['POOL', 'POOL_FEES', 'EVENT_SET', { address: pool, topics: [toEventSelector('CollectFees(address,uint128,uint128)'), words(owner)], data: words(1, 2) }],
+    ['POOL', 'POOL_SWAP', 'EVENT_SET', { address: pool,
+      topics: [toEventSelector('Swap(address,address,int256,int256,uint160,uint128,int24)'), words(owner), words(other)],
+      data: words(1, (1n << 256n) - 1n, 3, 4, 5) }],
+  ]
+  for (const [role, family, gate, log] of movements) {
+    assert.equal(await label([log, log], observed(held), gate),
+      'role=' + role + ' family=' + family + ' multiple=false unknown=false funds=true constraint=SINGLE_KNOWN')
+    const mixed = 'role=MIXED family=MIXED multiple=true unknown=true funds=true constraint=MIXED_UNKNOWN'
+    assert.equal(await label([auth, unrecognized, log]), mixed)
+    assert.equal(await label([log, auth, unrecognized, auth]), mixed)
+  }
+  assert.equal(await label([auth, auth], observed(held), 'EVENT_APPROVAL'),
+    'role=MANAGER family=MANAGER_APPROVAL multiple=false unknown=false funds=false constraint=SINGLE_KNOWN')
+  assert.equal(await label([unrecognized]), await label([unrecognized, { ...unrecognized, topics: [words(45)] }]))
+})
+
+test('reject spoofed details and fail closed if classification itself fails', async () => {
+  const proof = await verify({ logs: [...payout, unrecognized], read: false })
+  const generic = 'EVENT_SET lib/collect.mjs#linkDirectCollects'
+  for (const fake of [{ ...proof }, { role: 'private-canary' }, new Proxy({}, { get() { throw Error('canary') } })]) {
+    const error = new ReconciliationError('private-canary', 'EVENT_SET', fake)
+    error.detail = 'private-canary'
+    assert.equal(ReconciliationError.diagnostic(error), generic)
+  }
+  assert.equal(ReconciliationError.diagnostic(new ReconciliationError('canary', 'HISTORY', proof)),
+    'HISTORY lib/collect-history.mjs#collectHistory')
+  assert.equal(await label([observation], { values() { throw Error('private-canary') } }),
+    'role=OTHER family=NONE multiple=false unknown=true funds=false constraint=UNAVAILABLE')
+})
+
+test('manager deployment and descriptor shapes stay distinct from funds and untrusted emitters', async () => {
+  const proof = await verify({ logs: payout, id: 31, read: false, to: other })
+  assert.deepEqual(proof, { gate: 'EVENT_SET' })
+  assert.equal(ReconciliationError.diagnostic(new ReconciliationError('private-canary', proof.gate, proof)),
+    'EVENT_SET lib/collect.mjs#linkDirectCollects role=OTHER family=NONE multiple=false unknown=true funds=false constraint=MANAGER_DEPLOYMENT')
+  const change = { address: manager, topics: [toEventSelector('TokenDescriptorChanged(address)'), words(other)], data: '0x' }
+  assert.equal(await label([change]),
+    'role=MANAGER family=DESCRIPTOR multiple=false unknown=false funds=false constraint=SINGLE_KNOWN')
+  assert.equal(await label([{ ...change, address: other }]),
+    'role=OTHER family=NONE multiple=false unknown=true funds=false constraint=ROLE_OR_ABI')
+  assert.equal(await label([{ ...change, data: words(1) }]),
+    'role=MANAGER family=NONE multiple=false unknown=true funds=false constraint=ROLE_OR_ABI')
 })

@@ -136,14 +136,33 @@ test('gateway 502: keep injected error details out of both public update streams
 
 test('public hourly diagnostics distinguish route gates without exposing the receipt', (t) => {
   const { run } = rows(t, 'normal')
-  for (const [variant, gate] of [
-    ['unknown-log', 'EVENT_SET'], ['context', 'CALL_CONTEXT'], ['imitation', 'EVENT_SET'],
-    ['approval', 'EVENT_APPROVAL'], ['cross-marker', 'EVENT_METADATA'], ['batch-duplicate', 'EVENT_BATCH'],
+  for (const [variant, gate, detail = ''] of [
+    ['unknown-log', 'EVENT_SET', ' role=OTHER family=NONE multiple=false unknown=true funds=false constraint=UNKNOWN_ONLY'],
+    ['imitation', 'EVENT_SET', ' role=OTHER family=NONE multiple=false unknown=true funds=false constraint=ROLE_OR_ABI'],
+    ['approval', 'EVENT_APPROVAL', ' role=MANAGER family=MANAGER_APPROVAL multiple=false unknown=false funds=false constraint=SINGLE_KNOWN'],
+    ['context', 'CALL_CONTEXT'], ['cross-marker', 'EVENT_METADATA'], ['batch-duplicate', 'EVENT_BATCH'],
     ['batch-sweep', 'BATCH_PLAN'], ['batch-target', 'BATCH_PLAN'], ['batch-fork', 'BATCH_INPUT'],
   ]) {
     run.rejectNext('direct-collect-route-' + variant, {
-      hourly: true, reason: /unverified direct collect/, diagnostic: gate + ' lib/collect.mjs#linkDirectCollects',
+      hourly: true, reason: /unverified direct collect/, diagnostic: gate + ' lib/collect.mjs#linkDirectCollects' + detail,
     })
+  }
+})
+
+test('public hourly diagnostics distinguish mixed extra families and preserve every report', (t) => {
+  const { run } = rows(t, 'normal')
+  for (const [variant, gate, detail] of [
+    ['mixed-known', 'EVENT_SET', 'role=MIXED family=MIXED multiple=true unknown=false funds=false constraint=MIXED_KNOWN'],
+    ['mixed-unknown', 'EVENT_SET', 'role=MIXED family=MANAGER_APPROVAL multiple=true unknown=true funds=false constraint=MIXED_UNKNOWN'],
+    ['mixed-funds', 'EVENT_SET', 'role=MIXED family=MIXED multiple=true unknown=false funds=true constraint=MIXED_KNOWN'],
+    ['same-gate', 'EVENT_TOKEN', 'role=OTHER family=MIXED multiple=true unknown=false funds=true constraint=MIXED_KNOWN'],
+    ['injected-log', 'EVENT_SET', 'role=OTHER family=NONE multiple=false unknown=true funds=false constraint=UNKNOWN_ONLY'],
+  ]) {
+    const scenario = 'direct-collect-route-' + variant
+    run.rejectNext(scenario, {
+      hourly: true, reason: /unverified direct collect/, diagnostic: gate + ' lib/collect.mjs#linkDirectCollects ' + detail,
+    })
+    for (const mode of ['fresh', 'safe']) assert.ok(run.hit(mode + '-' + scenario + '-receipt-proof'))
   }
 })
 

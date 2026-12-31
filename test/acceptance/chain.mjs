@@ -123,6 +123,17 @@ const extra = scenario === 'direct-collect-extra' || ['extra', 'batch-extra'].in
 // Real managers emit ERC-4906 immediately before each corresponding action.
 const metadata = { address: npm, topics: [toEventSelector('MetadataUpdate(uint256)')], data: hex(1) }
 const completed = { address: metarouter, topics: [toEventSelector('BatchExecuted(address)'), hex(a)], data: '0x' }
+const approval = toEventSelector('Approval(address,address,uint256)')
+const managerApproval = { address: npm, topics: [approval, hex(a), hex(router), hex(1)], data: '0x' }
+const allowance = { address: WETH, topics: [approval, hex(a), hex(router)], data: hex(987654321) }
+const wrap = { address: WETH, topics: [TOPIC.WethDeposit, hex(sender)], data: hex(987654321) }
+const unknown = { address: router, topics: [hex(999)], data: hex(999) }
+const rejectedExtras = {
+  approval: [managerApproval], 'unknown-log': [unknown],
+  'mixed-known': [managerApproval, allowance], 'mixed-unknown': [managerApproval, unknown],
+  'mixed-funds': [managerApproval, wrap], 'same-gate': [allowance, wrap],
+  'injected-log': [{ address: router, topics: [hex(997)], data: 'private-canary 987654321\n::error::injected' }],
+}
 const decrease = [
   { address: pool, topics: [burnTopic, hex(npm), tick(-204000), tick(-202000)], data: hex(removed, 0, principal) },
   ...(scenario === 'direct-collect-no-decrease' ? [] : [
@@ -152,8 +163,7 @@ const trade = collect ? tx(base - 25, operator ? sender : a, route ? router : np
   ]),
   ...(batch ? [completed] : []),
   ...(variant === 'batch-duplicate' ? [completed] : []),
-  ...(variant === 'approval' ? [{ address: npm, topics: [toEventSelector('Approval(address,address,uint256)'), hex(a), hex(router), hex(1)], data: '0x' }] : []),
-  ...(variant === 'unknown-log' ? [{ address: router, topics: [hex(999)], data: hex(999) }] : []),
+  ...(rejectedExtras[variant] ?? []),
   ...(terminal ? [{ address: npm, topics: [TOPIC.Transfer, hex(a), hex(ZERO), hex(1)], data: '0x' }] : []),
 ]) : rawSwap && tx(base - 25, a, pool, [
   send(WETH, a, pool, 10n ** 18n),

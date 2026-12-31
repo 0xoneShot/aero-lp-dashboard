@@ -36,7 +36,16 @@ if (mode === 'noisy' || mode === 'rejection') {
 if (mode === 'rejection') {
   const { ReconciliationError } = await import('../../../lib/reconcile.mjs')
   const trap = 'private-fixture 99999999 0xabcdef0123456789\n::warning::secret'
-  const error = new ReconciliationError(trap, process.env.STUB_GATE)
+  const gate = process.env.STUB_GATE
+  const proof = gate === 'EVENT_SET' ? await (async () => {
+    const { routeEventProof } = await import('../../../lib/collect-events.mjs')
+    return routeEventProof({
+      chain: { npms: {}, tokens: {} },
+      logs: [{ address: '0x' + 'cd'.repeat(20), topics: ['0x' + '34'.repeat(32)], data: trap }],
+    })
+  })() : { gate, role: trap, family: trap, constraint: trap }
+  const error = new ReconciliationError(trap, gate, proof)
+  error.detail = trap
   error.code = 'spoofed'
   error.stack += '\n    at fake (file:///private-fixture/lib/reconcile.mjs:134:1)'
   throw error

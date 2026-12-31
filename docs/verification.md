@@ -11,7 +11,7 @@
 | 链头、时间映射和切日 | `node --test test/time.test.mjs` | 对照出块时间和逐块查找，覆盖同秒多块、变速、截止回退和缓存大小。 |
 | 页面、解密、刷新、地址切换 | `npm run verify:browser` | 本机回环站点，390 像素视口。拒绝未知地址和错配密文，合计切单户，刷新保留选择，404 保留上次读数并警告，旧响应不能覆盖新钱包。晚到转账和历史报价恢复后，页面盈亏均为 +7。模拟 ETH 从 2500 到 3600，过期后恢复快照并显示警告。 |
 | 扫描、缓存、刷新回退和提醒 | `npm run test:e2e` | 检查重试、超时、进程退出、恢复和提醒输出。更新与提醒测试使用替身，站点构建使用真实脚本。 |
-| 整点对账拒绝 | `npm run test:e2e` 和 `node --test --test-name-pattern='public hourly diagnostics' test/acceptance/accounting.test.mjs` | 仅最终拒绝可附固定类别及函数名。未知项和含额外地址的首次尝试只给通用提示。fresh 不显示类别。伪造堆栈、代码、金额及多行文本不得透出。 |
+| 整点对账拒绝 | `npm run test:e2e` 和 `node --test --test-name-pattern='public hourly diagnostics' test/acceptance/accounting.test.mjs` | 仅最终拒绝可附固定类别、函数名及下列路由字段。普通异常和含额外地址的首次尝试只给通用提示。fresh 不显示类别。核对 stdout、stderr 及任务摘要，伪造堆栈、金额及多行文本不得透出。 |
 | 定时、发布和公开侧信道 | `node --test test/workflows.test.mjs test/fresh.test.mjs test/cache.test.mjs test/requests.test.mjs` | 检查工作流文本、时间填充、输出脱敏、缓存和视图大小。fresh 失败时 full 回退到整点结果，quick 停止发布。 |
 | 单笔分类、跨链配对、页面公式 | `node --test test/synthetic.test.mjs test/crosschain.test.mjs test/page.test.mjs` | 用手工交易和固定随机序列缩小差异。 |
 
@@ -23,7 +23,20 @@
 
 - [Aero V3 仓位管理器](https://sourcify.dev/server/v2/contract/8453/0x4857db576ee0e45f10525ec59527bfd10beec60b?fields=abi,sources,compilation) 和 [Slipstream v1](https://github.com/aerodrome-finance/slipstream/blob/f8717faaae6e6717db3c8e3850149c01a79c0603/contracts/periphery/NonfungiblePositionManager.sol#L334-L335) 在 `DecreaseLiquidity` 和 `Collect` 前紧邻发出 `MetadataUpdate(uint256)`。按池事件、同一管理器的非索引仓位编号、对应操作逐个匹配。核对过的 Sourcify 记录为 V3 的 Base、Ethereum、OP、Arc（56641988、56642207、56642445、59087461）及 Base v1（27709825）。此项不增加读取。
 - [Metarouter](https://sourcify.dev/server/v2/contract/8453/0x0fef9e88a7b76bcdbf451780c6774fe32965ee98?fields=abi,sources,compilation) 在最外层 `execute` 结束时发出 `BatchExecuted(address indexed)`。只接受 Base、OP 已核对的路由及[外链库](https://sourcify.dev/server/v2/contract/8453/0x96fa373a6d7930d67accf441529ccf3477405493?fields=abi,sources,compilation)（路由 56605563、56605697，库 56554693、56554921）。每笔候选批次最多增加一次交易读取，共用原有 256 次、45 秒预算。核对回执区块、调用者、规范 ABI、工厂、仓位、期限、限额与收款方。仅限持有人直接领取（命令 `0x27`），可先撤资一次（`0x26`）。全部撤资须在领取时已无流动性。从前一区块的欠款逐币累加撤资、扣除领取。若仍有可证欠款，实领必须达到指令上限，后续同块清偿也不能免检。嵌套、可选指令、代持、扫款、换币和舍入差异均不推断。
-- 仅最终整点失败可显示一个固定类别及函数名。`EVENT_METADATA`、`EVENT_BATCH` 分别指仓位标记和批次边界不符合规则，`BATCH_INPUT` 指交易证据不全或冲突，`BATCH_PLAN` 指指令或参数未获证明。`EVENT_APPROVAL`、`EVENT_POSITION`、`EVENT_TOKEN` 仅表示额外日志中出现配置合约对应的仓位授权、增加流动性或代币事件格式（授权或包装操作），不证明与该仓位有关，也不予放行。未知来源、未识别或混合的额外类别保留 `EVENT_SET`。后续结算和独立历史校验仍可拒绝。白名单见 `lib/reconcile.mjs`，新增公开类别须另行审查。
+- 仅最终整点失败可显示固定类别及函数名。`EVENT_METADATA`、`EVENT_BATCH` 分别指仓位标记和批次边界不符合规则，`BATCH_INPUT` 指交易证据不全或冲突，`BATCH_PLAN` 指指令或参数未获证明。`EVENT_APPROVAL`、`EVENT_POSITION`、`EVENT_TOKEN` 仅表示额外日志中出现配置合约对应的仓位授权、增加流动性或代币事件格式（授权或包装操作），不证明与该仓位有关，也不予放行。未知来源、未识别或混合的额外类别保留 `EVENT_SET`。后续结算和独立历史校验仍可拒绝。白名单见 `lib/reconcile.mjs`，新增公开类别须另行审查。
+
+### 回执中的额外事件
+
+在完整回执首次被拒时生成诊断。仅 `EVENT_SET`、`EVENT_APPROVAL`、`EVENT_POSITION`、`EVENT_TOKEN` 可在同一行附加以下字段。保持原拒绝码与顺序，不新增查询或持久化字段。
+
+| 字段 | 固定取值和解释 |
+|---|---|
+| `role` | `MANAGER`、`POOL`、`ROUTER`、`OTHER`、`MIXED`。池须与本链已有仓位快照的管理器、编号、池及上下刻度匹配。 |
+| `family` | 识别到的形状为 `MANAGER_APPROVAL`、`TOKEN_APPROVAL`、`METADATA`、`DESCRIPTOR`、`OBSERVATION`、`LIQUIDITY`、`WRAP`、`POOL_SWAP`、`POOL_FEES`。多个已知类合为 `MIXED`，无已知类为 `NONE`。 |
+| `multiple`、`unknown`、`funds` | 三个布尔值分别表示多类并存、存在未识别项、命中上述后四类资金或仓位事件。所有未知项合并为一类。重复不增加类别。 |
+| `constraint` | `SINGLE_KNOWN`、`MIXED_KNOWN`、`MIXED_UNKNOWN`、`UNKNOWN_ONLY`。仅未知且含熟悉签名但来源或编码不符时为 `ROLE_OR_ABI`。管理器部署不支持为 `MANAGER_DEPLOYMENT`，诊断本身失败为 `UNAVAILABLE`。 |
+
+范围限于引发拒绝的额外事件。常规付款和领取仍按原规则核验。`funds=false` 不能排除未知资金影响，授权类事件也不能据此放行。诊断不包含事件列表、数量或原始标识。
 
 ## 核验依据
 
