@@ -17,16 +17,57 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - name: Verify parent and isolated synthetic proof before any binding
-        if: runner.debug != '1'
-        id: prepare
-        timeout-minutes: 15
+      - name: HOST_IDENTITY
+        timeout-minutes: 1
         shell: bash
+        env:
+          HOST_KIND: ${{ runner.environment }}
+          DEBUG_MODE: ${{ runner.debug }}
         run: |
           set -euo pipefail
-          [[ "$RUNNER_ENVIRONMENT" == github-hosted && $(wc -l </proc/swaps) == 1 ]]
+          read -r start _ </proc/uptime
+          [[ "$HOST_KIND" == github-hosted && "${RUNNER_ENVIRONMENT-$HOST_KIND}" == github-hosted ]]
+          [[ "$DEBUG_MODE" != 1 && "${RUNNER_DEBUG-}" != 1 && $(uname -sm) == 'Linux x86_64' ]]
+          grep -qx 'ID=ubuntu' /etc/os-release
+          grep -qx 'VERSION_ID="24.04"' /etc/os-release
+          # One monotonic deadline including step transitions. Leave 5s for termination.
+          umask 077
+          echo "$((${start%%.*}+900))" >"$RUNNER_TEMP/prep-end"
+          cat >"$RUNNER_TEMP/bounded" <<'LIMIT'
+          set -euo pipefail
+          read -r end <"$RUNNER_TEMP/prep-end"
+          read -r now _ </proc/uptime
+          left=$((end-${now%%.*}-5))
+          (( left > 0 && left <= 895 ))
+          timeout -k 2 "$left" bash -euo pipefail -c "$(cat)" </dev/null
+          read -r now _ </proc/uptime
+          (( ${now%%.*} < end ))
+          LIMIT
+          cat >"$RUNNER_TEMP/swap-state" <<'STATE'
+          set -euo pipefail
+          # Unreadable, malformed or in-use swap must never trigger a privileged action.
+          rows=$(awk 'NR==1 {$1=$1; if ($0!="Filename Type Size Used Priority") exit 1; next}
+               NF!=5 || ($2!="file" && $2!="partition") || $3!~/^[1-9][0-9]*$/ || $4!~/^0$/ || $5!~/^-?[0-9]+$/ {exit 1}
+               END {if (!NR) exit 1; print NR}' /proc/swaps)
+          if (( rows == 1 )); then echo clear; else echo active; fi
+          STATE
+
+      - name: SWAP_STATE
+        id: swap
+        shell: bash
+        run: |
+          bash "$RUNNER_TEMP/bounded" <<'CHECK'
+          state=$(bash "$RUNNER_TEMP/swap-state")
+          echo "state=$state" >>"$GITHUB_OUTPUT"
+          CHECK
+
+      - name: EXACT_PARENT
+        shell: bash
+        run: |
+          bash "$RUNNER_TEMP/bounded" <<'CHECK'
           parent=__PARENT__
           [[ "$parent" =~ ^[0-9a-f]{40}$ && '__CACHE__' =~ ^scan-cache-[0-9]+-[0-9]+$ ]]
+          [[ '__SWAP_APPROVAL__' == deny || '__SWAP_APPROVAL__' == 'allow-__ONCE__' ]]
           git init -q
           GIT_TERMINAL_PROMPT=0 git fetch -q --depth=2 --no-tags https://github.com/0xoneShot/aero-lp-dashboard.git "$GITHUB_SHA"
           [[ "$(git show -s --format=%P "$GITHUB_SHA")" == "$parent" ]]
@@ -34,24 +75,76 @@ jobs:
           git checkout -q --detach "$parent"
           [[ '__ONCE__' =~ ^[a-z0-9-]+$ ]]
           git show "$GITHUB_SHA:.github/workflows/paired-__ONCE__.yml" |
-            cmp - <(sed "s/__[O]NCE__/__ONCE__/g;s/__[P]ARENT__/$parent/g;s/__[C]ACHE__/__CACHE__/g" diag/once.yml.in)
+            cmp - <(sed "s/__[O]NCE__/__ONCE__/g;s/__[P]ARENT__/$parent/g;s/__[C]ACHE__/__CACHE__/g;s/__[S]WAP_APPROVAL__/__SWAP_APPROVAL__/g" diag/once.yml.in)
           git show "$GITHUB_SHA:test/acceptance/branches.test.mjs" |
             cmp - <(sed "/'quick.yml':/i\    'paired-__ONCE__.yml': ['  push:', '    branches: [dev-paired-__ONCE__]']," test/acceptance/branches.test.mjs)
+          CHECK
+
+      # Render deny unless the owner approved this exact one-time activation
+      # including temporary swap disable on this fresh hosted VM only.
+      - name: OPTIONAL_AUTHORIZED_EPHEMERAL_SWAPOFF
+        if: steps.swap.outputs.state == 'active' && '__SWAP_APPROVAL__' == 'allow-__ONCE__'
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          bash "$RUNNER_TEMP/bounded" <<'CHECK'
+          [[ '__SWAP_APPROVAL__' == 'allow-__ONCE__' ]]
+          state=$(bash "$RUNNER_TEMP/swap-state")
+          if [[ "$state" == active ]]; then
+            /usr/bin/sudo -n -- /usr/sbin/swapoff --all
+          fi
+          CHECK
+
+      - name: REQUIRE_NO_SWAP
+        shell: bash
+        run: |
+          bash "$RUNNER_TEMP/bounded" <<'CHECK'
+          [[ $(bash "$RUNNER_TEMP/swap-state") == clear ]]
+          CHECK
+
+      - name: NODE24_DOCKER
+        shell: bash
+        run: |
+          bash "$RUNNER_TEMP/bounded" <<'CHECK'
+          unset NODE_PATH NODE_OPTIONS
           runtime=$(find "$RUNNER_TOOL_CACHE/node" -path '*/24.*/x64/bin/node' -type f | sort -V | tail -1)
-          [[ -x "$runtime" ]]
-          export PATH="$(dirname "$runtime"):$PATH"
+          [[ -x "$runtime" && $("$runtime" -p 'process.versions.node.split(".")[0]') == 24 ]]
           echo "$(dirname "$runtime")" >> "$GITHUB_PATH"
+          docker info >/dev/null
+          CHECK
+
+      - name: PINNED_BROWSER
+        shell: bash
+        run: |
+          bash "$RUNNER_TEMP/bounded" <<'CHECK'
           unset NODE_PATH NODE_OPTIONS
           npm ci --ignore-scripts --no-audit --no-fund
-          archives=$(mktemp -d)
-          trap 'rm -rf -- "$archives"' EXIT
-          bash diag/browser.sh "$archives"
-          AERO_BROWSER_DIR="$archives" bash diag/verify-full.sh
+          mkdir -m 700 "$RUNNER_TEMP/archives"
+          bash diag/browser.sh "$RUNNER_TEMP/archives"
+          CHECK
+
+      - name: SYNTHETIC_FULL
+        id: prepare
+        shell: bash
+        run: |
+          bash "$RUNNER_TEMP/bounded" <<'CHECK'
+          unset NODE_PATH NODE_OPTIONS
+          AERO_BROWSER_DIR="$RUNNER_TEMP/archives" bash diag/verify-full.sh
+          rm -rf -- "$RUNNER_TEMP/archives"
           mkdir -m 700 "$RUNNER_TEMP/paired"
+          CHECK
+
+      - name: PRECACHE_NO_SWAP
+        id: ready
+        shell: bash
+        run: |
+          bash "$RUNNER_TEMP/bounded" <<'CHECK'
+          [[ $(bash "$RUNNER_TEMP/swap-state") == clear ]]
           echo "until=$(( $(date +%s) + 1200 ))" >> "$GITHUB_OUTPUT"
+          CHECK
 
       - name: Check exact key without extracting a fallback
-        if: runner.debug != '1' && steps.prepare.outcome == 'success'
+        if: runner.debug != '1' && steps.prepare.outcome == 'success' && steps.ready.outcome == 'success'
         id: lookup
         timeout-minutes: 1
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -63,7 +156,7 @@ jobs:
       - name: Restore encrypted input once
         id: restore
         if: >-
-          runner.debug != '1' && steps.prepare.outcome == 'success' &&
+          runner.debug != '1' && steps.prepare.outcome == 'success' && steps.ready.outcome == 'success' &&
           steps.lookup.outputs.cache-hit == 'true' && steps.lookup.outputs.cache-matched-key == '__CACHE__'
         timeout-minutes: 2
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -77,15 +170,27 @@ jobs:
           steps.restore.outputs.cache-matched-key != '__CACHE__'
         run: exit 1
 
+      - name: PREBIND_NO_SWAP
+        id: prebind
+        shell: bash
+        env:
+          DEADLINE: ${{ steps.ready.outputs.until }}
+        run: |
+          set -euo pipefail
+          [[ "$DEADLINE" =~ ^[0-9]{10}$ ]]
+          available=$((DEADLINE-$(date +%s)-60))
+          (( available >= 1040 && available <= 1140 ))
+          [[ $(bash "$RUNNER_TEMP/swap-state") == clear ]]
+
       - name: Check paired reports and offline replay once
         if: >-
-          runner.debug != '1' && steps.prepare.outcome == 'success' &&
+          runner.debug != '1' && steps.prepare.outcome == 'success' && steps.ready.outcome == 'success' && steps.prebind.outcome == 'success' &&
           steps.restore.outputs.cache-hit == 'true' && steps.restore.outputs.cache-matched-key == '__CACHE__'
         timeout-minutes: 20
         shell: bash
         env:
           AERO_CONFIG: ${{ secrets.AERO_CONFIG }}
-          DEADLINE: ${{ steps.prepare.outputs.until }}
+          DEADLINE: ${{ steps.ready.outputs.until }}
         run: |
           set +x
           exec 2>/dev/null
@@ -93,6 +198,7 @@ jobs:
           set -euo pipefail
           binding=$AERO_CONFIG
           unset AERO_CONFIG NODE_OPTIONS NODE_DEBUG NODE_PATH
+          [[ $(bash "$RUNNER_TEMP/swap-state") == clear ]]
           [[ -n "$binding" && "${RUNNER_DEBUG-}" != 1 && -f cache.enc && ! -L cache.enc ]]
           [[ "$DEADLINE" =~ ^[0-9]{10}$ ]]
           available=$((DEADLINE-$(date +%s)-60))
@@ -118,6 +224,8 @@ jobs:
           set +x
           exec >/dev/null 2>&1
           rm -f -- cache.enc
+          rm -rf -- "$RUNNER_TEMP/archives"
+          rm -f -- "$RUNNER_TEMP"/{bounded,prep-end,swap-state}
           for file in "$RUNNER_TEMP"/paired/{open,full}.cid; do
             if [[ -f "$file" ]]; then
               id=$(cat "$file")
