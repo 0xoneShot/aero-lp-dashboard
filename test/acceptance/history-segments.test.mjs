@@ -11,7 +11,7 @@ const hex = n => '0x'+BigInt(n).toString(16).padStart(64,'0')
 const addr = n => '0x'+hex(n).slice(-40)
 const [owner,pool,coin,manager] = [1,2,3,4].map(addr)
 const context = {version:1, fresh:false}
-function setup(t, count=530) {
+function setup(t, count=530, pause=true) {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(),'segment-test-'))
   const pages=[], headers=[]
   const wallet={key:'a',address:owner}
@@ -39,7 +39,7 @@ function setup(t, count=530) {
   }
   const group={chain,ledger,wallets:[wallet],receipts,evidence}
   let chunks=0
-  const job=historyJob({parent,checkpoint:()=>++chunks!==1})
+  const job=historyJob({parent,checkpoint:()=>!pause || ++chunks!==1})
   const resume=(ctx=context)=>job.run([group],ctx)
   t.after(()=>{
     job.close()
@@ -148,4 +148,29 @@ test('untrusted or mismatched mint anchors cannot replace the required manager i
   }
   await assert.rejects(x.resume(),ReconciliationError)
   assert.deepEqual(x.headers,[10,3])
+})
+
+test('logical identity is stable for 24 paused and 24 uninterrupted exact-limit runs',async t=>{
+  for(let n=0;n<24;n++) for(const pause of [true,false]) {
+    const x=setup(t,pause?1021:1022,pause)
+    if(pause) assert.equal(await x.resume(),false)
+    assert.equal(await x.resume(),true)
+    assert.equal(x.pages.length+x.headers.length,1024)
+    assert.equal(new Set(x.pages).size,x.pages.length)
+    x.job.close()
+  }
+})
+
+test('canonical binding preserves identity across equivalent collection layouts only',async()=>{
+  const {digest}=await import('../../lib/history-journal.mjs')
+  const xs=Array.from(new Set()), ys=[]
+  const a={nested:[xs,{a:1,b:undefined}],values:new Set([2n,3n]),byId:new Map([[2,4],[3,5]])}
+  const b={byId:new Map([[3,5],[2,4]]),values:new Set([3n,2n]),nested:[ys,{b:undefined,a:1}]}
+  assert.equal(digest(a),digest(b))
+  for(const change of [
+    {nested:[[],{a:1}]},{nested:[[],{a:1,b:null}]},{nested:[[],{a:'1',b:undefined}]},
+    {values:new Set([2,3])},{values:[2n,3n]},{byId:new Map([[3,4],[2,5]])},
+  ]) assert.notEqual(digest(a),digest({...b,...change}))
+  assert.notEqual(digest([,]),digest([undefined]))
+  assert.notEqual(digest([1,2]),digest([2,1]))
 })

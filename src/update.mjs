@@ -106,7 +106,11 @@ async function withCheckpoint(files, run, reject) {
 
 // An hourly job saves scan progress even on failure. Re-read a rejected
 // range on the next run. Keep ordinary partial progress on timeouts.
-function runPipeline() {
+async function runPipeline() {
+  if (process.env.AERO_HOURLY_HISTORY === '1') {
+    const { hourlyRun } = await import('../lib/hourly-proof.mjs')
+    return hourlyRun(CHAINS,FRESH,()=>import(PIPELINE))
+  }
   if (FRESH) return import(PIPELINE)
   const files = [...Object.values(CHAINS).map((c) => c.files.scan), 'data/cache/snapshots.json']
   return withCheckpoint(files, () => import(PIPELINE), (error) => error instanceof ReconciliationError)
@@ -246,6 +250,10 @@ async function freshAttempt(dir, stop) {
 }
 
 async function withFallback() {
+  // An optional-wallet timeout must not consume another history slice.
+  const proof = () => process.env.AERO_HOURLY_HISTORY === '1' &&
+    fs.statSync('data/cache/history-proof.json',{throwIfNoEntry:false})?.ino
+  const prior = proof()
   const started = Date.now()
   const stop = started + Number(process.env.EXTRAS_MINUTES ?? 13) * 60_000
   const first = await child({
@@ -258,6 +266,7 @@ async function withFallback() {
     writeHealth(recordRun(readHealth(), { at: started, ok: true }, done))
     return 0
   }
+  if (proof() !== prior) return 1
   log(`the update with the added addresses ${first.late ? 'ran out of time' : 'failed'}: running it again without them`)
   // The pool samples stop in time for the step's limit (.github/workflows/refresh.yml).
   const second = await child({ AERO_PAUSE_EXTRAS: '1', AERO_SOFT_END: String(started + 29 * 60_000) }, Infinity)

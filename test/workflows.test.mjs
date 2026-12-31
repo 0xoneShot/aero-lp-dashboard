@@ -163,3 +163,19 @@ test('the quick refreshes come at fixed times, are quick, and never queue behind
   assert.deepEqual([every, times], [600, 5])
   assert.match(run, /wait=\$\(\( start \+ i \* EVERY - \$\(date \+%s\) \)\)\n\s+if \[ "\$wait" -gt 0 \]; then sleep "\$wait"; fi\n/)
 })
+
+test('hourly proof requires an independent generation and never seals rejected working scans', async () => {
+  const { predecessor } = await import('../lib/cache-generation.mjs')
+  const full = id => ({id, run_number:id, run_attempt:1, status:'completed', conclusion:'failure',
+    head_branch:'main', display_title:'Refresh and publish'})
+  const runs = [full(3),{...full(4),display_title:'Quick refresh'},full(5)]
+  assert.equal(predecessor(runs,'5'),'scan-cache-3-1')
+  for(const bad of [
+    [full(3), full(5)], [full(5)], [...runs,full(6)], [{...full(3),run_attempt:2},...runs.slice(1)],
+    [{...full(3),conclusion:'cancelled'},...runs.slice(1)], [full(3),{...full(4),head_branch:'other'},full(5)],
+  ]) assert.equal(predecessor(bad,'5'),undefined)
+  assert.match(read('refresh.yml'),/AERO_HOURLY_HISTORY: '1'/)
+  assert.match(refresh[at(/id: open\n/)], /steps.scan.outputs.cache-matched-key/)
+  assert.match(refresh[at(/id: seal\n/)], /UPDATE_OK: .*steps.update.outcome == 'success' && steps.test.outcome == 'success'/)
+  assert.match(refresh[at(/actions\/cache\/save@v4[\s\S]*key: scan-cache-/)], /steps.seal.outcome == 'success'/)
+})

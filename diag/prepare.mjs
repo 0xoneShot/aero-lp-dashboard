@@ -29,7 +29,7 @@ assert.equal(rpc.split('createPublicClient({').length,2)
 fs.writeFileSync(app+'/lib/rpc.mjs',rpc.replace('createPublicClient({','createPublicClient({ ccipRead:false,'))
 // Annotate, never skip, checks in the private image only. Lock line numbers
 // to the reviewed source so a changed assertion cannot inherit a stale code.
-const src=read('lib/collect-history.mjs','4efd45324d5ae27d13d3e53217d6aea8e87b420f2ab9d3b4fb699f5940d934a3')
+const src=read('lib/collect-history.mjs','60517d111c8bc023c0f744b8d276932fbe987b808e137a965940be0b745db9ce')
 const detail={
  25:"left<0?'CALLS':'TIME'",68:"!mint?'NO_MINT':'MISMATCH'",86:"'TIME'",90:"'TIME'",
  113:"Array.isArray(logs)?'PAGE_CAP':'MALFORMED'",

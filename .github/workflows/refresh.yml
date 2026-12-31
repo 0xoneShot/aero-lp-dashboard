@@ -57,6 +57,7 @@ jobs:
     env:
       AERO_CONFIG: ${{ secrets.AERO_CONFIG }}
       # Only a run asked for as quick is one; the schedule and a push have no inputs and are full.
+      AERO_HOURLY_HISTORY: '1'
       FULL: ${{ inputs.mode != 'quick' }}
     steps:
       # The quick refreshes until the next hourly run (quick.yml: one every ten minutes). Started by every full
@@ -80,9 +81,10 @@ jobs:
       - run: npm ci
       - name: Mask wallet addresses in the logs
         run: node scripts/mask.mjs
-      # Keyed by run and attempt: a re-run then restores the newest cache through restore-keys, not
-      # its own first attempt's, so it neither rescans nor resends alerts later runs already sent.
-      - uses: actions/cache/restore@v4
+      # The prefix is discovery only. Open requires the exact preceding full
+      # generation from Actions metadata and rejects re-runs and gaps.
+      - id: scan
+        uses: actions/cache/restore@v4
         with:
           path: cache.enc
           key: scan-cache-${{ github.run_id }}-${{ github.run_attempt }}
@@ -95,6 +97,9 @@ jobs:
           key: requests-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: requests-
       - id: open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AERO_MATCHED_SCAN: ${{ steps.scan.outputs.cache-matched-key }}
         run: node scripts/cache-crypt.mjs open
       - name: Mask added addresses in the logs
         run: node scripts/mask.mjs extras
@@ -119,8 +124,8 @@ jobs:
       # With addresses added on the page, src/update.mjs runs the update with them for at most 13 minutes
       # and, if that fails or runs out of time, at once without them, its pool samples stopping by minute
       # 29: the configured wallets are updated whatever an added address does. The limit here is for a hang,
-      # well above what the configured wallets alone have needed; what was read so far is still sealed into
-      # the cache below. Setup, requests (5), update (40), checks (5), alerts (3 + 1), the seal, the fresh pass (6)
+      # well above what the configured wallets alone have needed. Failed updates retain the old scan
+      # and any authenticated pending evidence. Setup, requests (5), update (40), checks (5), alerts (3 + 1), the seal, the fresh pass (6)
       # and the publish (three tries of 2) fit the job's 58 but for every limit being hit at once.
       # AERO_PAD_SECONDS: the step ends on a padded time, the same whether or not a wallet had done anything
       # (src/update.mjs). What it says is kept back until then and printed by the next step: every line of the
@@ -160,14 +165,15 @@ jobs:
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
         run: node scripts/realized-alerts.mjs
-      # Saved even after a failed update, so what it read (snapshots, scan progress, alert state)
-      # carries over to the next run; nothing is published then. Not after a cancelled run, which may
-      # have stopped in the middle of writing.
+      # A failed update keeps only pending evidence and the original trusted
+      # scan. Never save a failed seal or silently proceed after a lost save.
       - if: ${{ !cancelled() && steps.open.outcome == 'success' && env.FULL == 'true' }}
+        id: seal
+        env:
+          UPDATE_OK: ${{ steps.update.outcome == 'success' && steps.test.outcome == 'success' }}
         run: node scripts/cache-crypt.mjs seal
       - uses: actions/cache/save@v4
-        if: ${{ !cancelled() && steps.open.outcome == 'success' && env.FULL == 'true' }}
-        continue-on-error: true # a lost save only means the next run rescans a little more
+        if: ${{ !cancelled() && steps.seal.outcome == 'success' && env.FULL == 'true' }}
         with:
           path: cache.enc
           key: scan-cache-${{ github.run_id }}-${{ github.run_attempt }}

@@ -13,6 +13,8 @@ import path from 'node:path'
 import { createHash, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { storeOk } from '../lib/requests.mjs'
 
+const hourly = process.env.AERO_HOURLY_HISTORY === '1'
+const generation = '@hourly-v1'
 const config = process.env.AERO_CONFIG
 if (!config) throw new Error('AERO_CONFIG is not set')
 const key = createHash('sha256').update(`aero-lp-dashboard cache v1\n${config}`).digest()
@@ -29,7 +31,8 @@ function seal(files, out, step) {
   const padded = Buffer.alloc(Math.ceil(text.length / step) * step, 0x20)
   text.copy(padded)
   const ct = Buffer.concat([c.update(padded), c.final()])
-  fs.writeFileSync(out, Buffer.concat([iv, c.getAuthTag(), ct]))
+  fs.writeFileSync(out+'.part', Buffer.concat([iv, c.getAuthTag(), ct]), {mode:0o600, flush:true})
+  fs.renameSync(out+'.part',out)
 }
 function open(file) {
   const buf = fs.readFileSync(file)
@@ -40,10 +43,32 @@ function open(file) {
   try { return JSON.parse(text) } catch { throw new Error(`${file} opened, but what is in it does not read as the files sealed into it`) }
 }
 
+function witness(files) {
+  const proof = files['history-proof.json']
+  fs.writeFileSync(DIR+'/.expected-proof',proof ? createHash('sha256').update(proof).digest('hex') : 'absent',{mode:0o600})
+}
+
 if (process.argv[2] === 'seal') {
   const files = Object.fromEntries(fs.readdirSync(DIR).filter((f) => f.endsWith('.json')).map((f) => [f, fs.readFileSync(path.join(DIR, f), 'utf8')]))
+  if (hourly) {
+    if (process.env.UPDATE_OK !== 'true') {
+      const prior = open(FILE)
+      // Alerts still run on the old summary. Keep their delivery state,
+      // requests and the private error, never the candidate scan/summary.
+      for (const name of ['alerts','realized-alerts','extras','extras.bad','secret','last-error']) {
+        const f = name + '.json'
+        if (Object.hasOwn(files,f)) prior[f] = files[f]
+      }
+      if (fs.existsSync(DIR+'/.pending')) prior['history-proof.json'] = fs.readFileSync(DIR+'/.pending','utf8')
+      for (const f of Object.keys(files)) delete files[f]
+      Object.assign(files,prior)
+    } else if (!files['history-proof.json']) throw Error('Hourly proof missing')
+    if (!/^\d+$/.test(process.env.GITHUB_RUN_ID) || process.env.GITHUB_RUN_ATTEMPT !== '1') throw Error('Invalid hourly generation')
+    files[generation] = 'scan-cache-' + process.env.GITHUB_RUN_ID + '-1'
+  }
   seal(files, FILE, 1024 * 1024)
-  console.log(`sealed ${Object.keys(files).length} cache files`)
+  if (hourly) witness(files)
+  console.log(hourly ? 'sealed cache' : `sealed ${Object.keys(files).length} cache files`)
 } else if (process.argv[2] === 'seal-requests') {
   const files = Object.fromEntries(['extras.json', 'secret.json'].filter((f) => fs.existsSync(path.join(DIR, f))).map((f) => [f, fs.readFileSync(path.join(DIR, f), 'utf8')]))
   if (!files['extras.json']) { console.log('no requests to seal'); process.exit(0) }
@@ -51,10 +76,18 @@ if (process.argv[2] === 'seal') {
   console.log('sealed the requests')
 } else if (process.argv[2] === 'open') {
   fs.mkdirSync(DIR, { recursive: true })
+  if (hourly && !fs.existsSync(FILE)) throw Error('Hourly checkpoint unavailable')
   if (fs.existsSync(FILE)) {
     const files = open(FILE)
+    if (hourly) {
+      const {requireLatest} = await import('../lib/cache-generation.mjs')
+      if (files['history-proof.json'] && !files[generation]) throw Error('Unbound checkpoint')
+      await requireLatest(files[generation])
+      witness(files)
+    }
+    delete files[generation]
     for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(DIR, path.basename(f)), text)
-    console.log(`opened ${Object.keys(files).length} cache files`)
+    console.log(hourly ? 'opened cache' : `opened ${Object.keys(files).length} cache files`)
   } else console.log('no cache to open')
   // Saved after the requests were read, so usually the newer copy; but a run whose requests step failed
   // saves only the cache, so whichever copy has seen more writes is kept. One this code cannot read never

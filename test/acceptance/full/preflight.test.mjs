@@ -487,3 +487,257 @@ try {
   assert.equal(pass.data.summary.find(x=>x.scope==='total').pnl_usd,119)
   assert.ok(!fs.readdirSync(w.f('.')).some(n=>n.startsWith('proof-')))
 })
+
+const hourlyEnv = {PHASE:'safe', REFERENCE:'1', AERO_HOURLY_HISTORY:'1'}
+const normal = 'range-segments'
+function reopen(t,bytes) {
+  const w = workspace(t,normal)
+  fs.writeFileSync(w.f('cache.enc'),bytes)
+  w.run('node scripts/cache-crypt.mjs open')
+  return w
+}
+function hourly(w,failed=false,env={}) {
+  const result = w.run('npm run update',{...hourlyEnv,...env},failed)
+  if (failed) assert.match(result.stdout+result.stderr,/HISTORY|nothing of it is published/)
+  else assert.match(result.stdout,/wrote out|the fresh pass went through/)
+}
+function sealed(w) {
+  w.run('node scripts/cache-crypt.mjs seal')
+  return w.read('cache.enc')
+}
+function stable(w) {
+  const cache=w.tree('data/cache')
+  delete cache['history-proof.json']
+  delete cache['.pending']
+  delete cache['.expected-proof']
+  delete cache['last-error.json']
+  return cache
+}
+function priorReports(w) {
+  fs.mkdirSync(w.f('out'))
+  for(const r of reports) fs.writeFileSync(w.f('out/'+r+'.json'),'["kept"]')
+  for(const f of ['alerts','last-summary']) fs.writeFileSync(w.f('data/cache/'+f+'.json'),'["unchanged"]')
+  return {out:w.tree('out'),cache:stable(w)}
+}
+test('ordinary hourly proof resumes in a new process and validates the advancing tail',t=>{
+  const fixture=source(t,normal), first=reopen(t,fixture.initial)
+  const old=priorReports(first)
+  hourly(first,true)
+  assert.deepEqual(first.tree('out'),old.out)
+  assert.deepEqual(stable(first),old.cache)
+  const checkpoint=sealed(first)
+  const next=reopen(t,checkpoint)
+  const advance=w=>{
+    const f=w.f('test/acceptance/chain.mjs')
+    fs.writeFileSync(f,fs.readFileSync(f,'utf8').replace('eth: 4599','eth: 4600').replace('cutoff + 37',w===next?'cutoff + 42':'cutoff + 50'))
+  }
+  advance(next)
+  hourly(next)
+  const all=[first,next].flatMap(w=>JSON.parse(w.read('safe-pages.json'))).filter(p=>!p[4])
+  const seen=new Map()
+  for(const [kind,from,to,ids] of all) for(const id of ids) {
+    const k=kind+id
+    assert.equal(from,seen.get(k) ?? 56036527-21500+140*(id-1))
+    seen.set(k,to+1)
+  }
+  assert.equal(seen.size,34)
+  assert.ok([...seen.values()].every(n=>n===56036528))
+  const ref=reopen(t,fixture.initial)
+  advance(ref)
+  const file=ref.f('lib/collect-history.mjs')
+  fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace('let left = 256','let left = Infinity'))
+  ref.run('npm run update',{PHASE:'safe',REFERENCE:'1'})
+  assert.deepEqual(next.tree('out'),ref.tree('out'))
+  const final=reopen(t,sealed(next))
+  advance(final)
+  const cache=final.tree('data/cache')
+  hourly(final,false,{PHASE:'fresh',AERO_FRESH:'1'})
+  assert.deepEqual(final.tree('data/cache'),cache)
+  ref.run('npm run update',{PHASE:'fresh',REFERENCE:'1',AERO_FRESH:'1'})
+  assert.deepEqual(final.tree('out'),ref.tree('out'))
+  t.diagnostic('independent scans: '+all.length+' successful pages across 34 streams; 14 identical reports')
+})
+
+// Exercise the workflow's actual restore/open, update, failure seal and
+// success seal, across disposable runners. No network or external config.
+function runner(t,initial,id,prev=id-1,stop=false) {
+  const w=workspace(t,normal)
+  if(initial) fs.writeFileSync(w.f('cache.enc'),initial)
+  fs.appendFileSync(w.f(dir+'transport.mjs'),`
+if (script==='cache-crypt.mjs') globalThis.fetch=async(url,opts)=>{
+  if(url!=='https://api.github.com/repos/example/synthetic/actions/workflows/refresh.yml/runs?branch=main&per_page=100' ||
+     opts.headers.authorization!=='Bearer synthetic' || opts.redirect!=='error') process.exit(92)
+  return Response.json({workflow_runs:[${id},${id-1}].map((id,i)=>({
+    id, run_number:id, run_attempt:1, display_title:'Refresh and publish',head_branch:'main',
+    status:i?'completed':'in_progress',conclusion:i?'failure':null,
+  }))})
+}
+`)
+  const env={AERO_HOURLY_HISTORY:'1',GITHUB_RUN_ID:String(id),GITHUB_RUN_ATTEMPT:'1',
+    GITHUB_REPOSITORY:'example/synthetic',GH_TOKEN:'synthetic', AERO_MATCHED_SCAN:'scan-cache-'+prev+'-1'}
+  const r=w.run('node scripts/cache-crypt.mjs open',env,stop)
+  if(stop) {
+    assert.match(r.stderr,/checkpoint unavailable|Cannot verify the previous hourly checkpoint/)
+    assert.deepEqual(w.tree('data/cache'),{})
+    return
+  }
+  w.seal=ok=>{
+    w.run('node scripts/cache-crypt.mjs seal',{...env,UPDATE_OK:String(ok)})
+    return w.read('cache.enc')
+  }
+  const f=w.f('test/acceptance/chain.mjs')
+  fs.writeFileSync(f,fs.readFileSync(f,'utf8').replace('cutoff + 37','cutoff + '+(37+(id-101)*10)))
+  return w
+}
+
+test('ordinary hourly workflow rejects stale generations, restores after failed checks and seals only pending progress',t=>{
+  const seed=reopen(t,source(t,normal).initial)
+  const initial=priorReports(seed)
+  const bytes=sealed(seed)
+  const first=runner(t,bytes,101)
+  hourly(first,true)
+  // A hard stop could leave these new working files. Neither may travel.
+  for(const f of ['scan','last-summary']) fs.writeFileSync(first.f('data/cache/'+f+'.json'),'["candidate"]')
+  const pending=first.seal(false)
+  runner(t,null,102,101,true) // eviction
+  runner(t,bytes,102,100,true) // prefix restore selected older cache
+  runner(t,pending,103,102,true) // copied to a newer key
+  const second=runner(t,pending,102)
+  assert.deepEqual(stable(second),initial.cache)
+  const prior=second.tree('data/cache')
+  hourly(second,true,{PHASE:'fresh',AERO_FRESH:'1'})
+  assert.deepEqual(second.tree('data/cache'),prior)
+  hourly(second)
+  const expected=second.tree('out')
+  // Update succeeded, but the separate npm test step failed.
+  const refused=second.seal(false)
+  const third=runner(t,refused,103)
+  assert.deepEqual(stable(third),initial.cache)
+  hourly(third,true,{PHASE:'fresh',AERO_FRESH:'1'})
+  hourly(third)
+  assert.deepEqual(third.tree('out'),expected)
+  const trusted=runner(t,third.seal(true),104)
+  assert.deepEqual(stable(trusted),stable(third))
+  hourly(trusted,false,{PHASE:'fresh',AERO_FRESH:'1'})
+  assert.equal(Object.keys(trusted.tree('out')).length,7)
+  const path=trusted.f('test/acceptance/chain.mjs')
+  fs.writeFileSync(path,fs.readFileSync(path,'utf8').replace('eth: 4599','eth: 4600'))
+  hourly(trusted)
+  const tail=JSON.parse(trusted.read('safe-pages.json'))
+  assert.equal(tail.length,6)
+  assert.ok(tail.every(([,from,to])=>from===56036522 && to===56036527))
+})
+
+test('ordinary hourly recovery refuses substituted evidence, expired cursors, reorgs and a fifth attempt',t=>{
+  const original=source(t,normal).initial
+  const first=runner(t,original,101)
+  hourly(first,true)
+  const once=first.seal(false)
+  // A changed current owner must still reject, even after prefix reuse.
+  const conflict=runner(t,once,102)
+  const file=conflict.f('test/acceptance/chain.mjs')
+  fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace("scenario === 'range-owner' && args[0] === 6n && n === base - 21","args[0] === 6n && n === base - 6"))
+  const before=priorReports(conflict)
+  hourly(conflict,true)
+  assert.deepEqual(conflict.tree('out'),before.out)
+  assert.deepEqual(stable(conflict),before.cache)
+  const proof='data/cache/history-proof.json'
+  const fork=w=>{
+    const path=w.f('test/acceptance/chain.mjs')
+    const before=fs.readFileSync(path,'utf8')
+    assert.match(before,/hash: hex\(n \+ 1\), timestamp/)
+    fs.writeFileSync(path,before.replace('hash: hex(n + 1), timestamp','hash: hex(n + (n===base-6?2:1)), timestamp'))
+  }
+  let previous=once
+  for(let id=102;id<=104;id++) {
+    const w=runner(t,previous,id)
+    const old=priorReports(w)
+    fork(w)
+    hourly(w,true)
+    assert.deepEqual(stable(w),old.cache)
+    assert.deepEqual(w.tree('out'),old.out)
+    assert.ok(!fs.existsSync(w.f('safe-pages.json')))
+    previous=w.seal(false)
+  }
+  const terminal=runner(t,previous,105)
+  hourly(terminal,true)
+  assert.ok(!fs.existsSync(terminal.f('charged')))
+  for(const fault of ['altered','missing','swapped','expired','mixed-scan','version']) {
+    const w=runner(t,once,102)
+    const f=w.f(proof)
+    if(fault==='altered') {
+      const buf=w.read(proof)
+      buf[83]^=1
+      fs.writeFileSync(f,buf)
+    }
+    if(fault==='missing') fs.unlinkSync(f)
+    if(fault==='swapped') fs.copyFileSync(terminal.f(proof),f)
+    if(fault==='expired') {
+      const p=w.f('test/acceptance/chain.mjs')
+      fs.writeFileSync(p,fs.readFileSync(p,'utf8').replace('cutoff + 47','cutoff + 14500'))
+    }
+    if(fault==='mixed-scan') fs.appendFileSync(w.f('data/cache/scan-op.json'),' ')
+    if(fault==='version') fs.appendFileSync(w.f('lib/collect-history.mjs'),'\n')
+    const old=priorReports(w)
+    hourly(w,true)
+    assert.ok(!fs.existsSync(w.f('charged')),fault)
+    assert.deepEqual(stable(w),old.cache)
+    assert.deepEqual(w.tree('out'),old.out)
+  }
+})
+
+test('ordinary hourly interruption keeps the last sealed prefix and checked reports',t=>{
+  const first=runner(t,source(t,normal).initial,101)
+  hourly(first,true)
+  const w=runner(t,first.seal(false),102)
+  const old=priorReports(w)
+  const p=w.f('test/acceptance/chain.mjs')
+  fs.writeFileSync(p,fs.readFileSync(p,'utf8').replace('const n = Number(blockNumber ??',`
+      if(fs.existsSync('data/cache/.pending')) {
+        fs.writeFileSync('signalled','yes')
+        process.kill(process.pid,'SIGTERM')
+        await new Promise(resolve=>setTimeout(resolve,5000))
+      }
+      const n = Number(blockNumber ??`))
+  w.run('npm run update',hourlyEnv,true)
+  assert.ok(fs.existsSync(w.f('signalled')))
+  assert.deepEqual(stable(w),old.cache)
+  assert.deepEqual(w.tree('out'),old.out)
+  const resume=runner(t,w.seal(false),103)
+  hourly(resume)
+  assert.equal(JSON.parse(resume.read('out/summary.json')).find(x=>x.scope==='total').pnl_usd,119)
+  assert.ok(!fs.existsSync(resume.f('safe-pages.json')))
+})
+
+test('ordinary hourly time slice resumes inside an ID batch, with no repeated quiet or occupied interval',t=>{
+  let checkpoint=source(t,normal).initial
+  const seen=new Map()
+  for(const id of [101,102,103]) {
+    const w=runner(t,checkpoint,id)
+    if(id===101) {
+      const f=w.f('test/acceptance/chain.mjs')
+      fs.writeFileSync(f,fs.readFileSync(f,'utf8').replace('    if (refused) return',`
+    if (pages.filter(p=>!p[4]).length===45) {
+      const clock=performance.now.bind(performance)
+      Object.defineProperty(performance,'now',{value:()=>clock()+39500})
+    }
+    if (refused) return`))
+    }
+    hourly(w,id!==103)
+    const pages=fs.existsSync(w.f('safe-pages.json')) ? JSON.parse(w.read('safe-pages.json')).filter(p=>!p[4]) : []
+    if(id===101) assert.equal(pages.length,45)
+    for(const [kind,from,to,ids] of pages) for(const token of ids) {
+      const key=kind+token
+      assert.equal(from,seen.get(key) ?? 56036527-21500+140*(token-1))
+      seen.set(key,to+1)
+    }
+    if(id===103) {
+      assert.equal(JSON.parse(w.read('out/summary.json')).find(x=>x.scope==='total').pnl_usd,119)
+      assert.equal(seen.size,34)
+      assert.ok([...seen.values()].every(n=>n===56036522))
+    } else {
+      assert.ok(!fs.existsSync(w.f('out/summary.json')))
+      checkpoint=w.seal(false)
+    }
+  }
+})
