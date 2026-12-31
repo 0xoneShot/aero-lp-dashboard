@@ -66,6 +66,40 @@ test('direct collect: only the LP owner earns the fee when the pool pays another
   assert.ok(run.hit('safe-receipt'))
 })
 
+for (const [kind, lp, invested, received] of [['fees', 500, 993.01, 7], ['split', 400, 893.01, 107]]) {
+  test('direct collect ' + kind + ': verify fees and principal on fresh and hourly reads', (t) => {
+    const scenario = 'direct-collect-' + kind
+    const { run } = rows(t, scenario)
+    for (const mode of ['fresh', 'safe']) {
+      if (mode === 'safe') run.hourly()
+      for (const marker of ['positions', 'transfers']) assert.ok(run.hit(mode + '-' + scenario + '-' + marker))
+      assert.ok(run.hit('owner-before') && run.hit('owner-after'))
+      for (const file of ['daily', 'summary']) {
+        const data = Object.fromEntries(run.json('out/' + file + '.json').map((r) => [r.scope, r]))
+        const figures = (r) => [r.invested_usd, r.value_usd, r.pnl_usd]
+        assert.deepEqual(figures(data.a), [invested, 500 + lp, 6.99])
+        assert.deepEqual(figures(data.b), [2500 + received, 2500 + received, 0])
+        assert.deepEqual(figures(data.total), [3500.01, 3507, 6.99])
+        assert.equal(data.a.lp_usd, lp)
+        if (file === 'daily') assert.deepEqual([data.a.earn_fee_usd, data.a.lp_price_day_usd], [7, 0])
+        else assert.equal(data.a.earn_total_usd, 7)
+      }
+    }
+  })
+}
+
+for (const fault of ['wrong-owner', 'missed-decrease']) {
+  test('direct collect ' + fault + ': refuse both passes and keep every previous report', (t) => {
+    const { run } = rows(t, 'normal')
+    const scenario = 'direct-collect-' + fault
+    run.rejectNext(scenario, { hourly: true, reason: /unverified position history/ })
+    for (const mode of ['fresh', 'safe']) {
+      assert.ok(run.hit(mode + '-' + scenario + '-transfers') && run.hit(mode + '-' + scenario + '-positions'))
+    }
+    amounts(run.json('out/summary.json').find((r) => r.scope === 'total'), 3500, 3507)
+  })
+}
+
 test('a dropped deposit cannot replace the last good output or advance the hourly scan', (t) => {
   const good = rows(t, 'normal')
   good.run.rejectNext('omit-deposit', { hourly: true })
@@ -214,6 +248,7 @@ for (const [scenario, reason] of Object.entries({
   'direct-collect-extra': 'unverified direct collect',
   'direct-collect-no-decrease': 'unverified direct collect', 'direct-collect-no-manager': 'unverified direct collect',
   'direct-collect-wrong-id': 'unverified direct collect',
+  'direct-collect-owner-conflict': 'unverified position history', 'direct-collect-bad-liquidity': 'unverified position history',
 })) {
   test(scenario + ': incomplete or ambiguous evidence must not produce an accounting result', (t) => {
     const run = replay(t, scenario)

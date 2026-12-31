@@ -56,6 +56,11 @@ export function replay(t, scenario = 'normal') {
     const curve = run(['--test', here('test/curve.test.mjs')], env)
     assert.equal(curve.status, 0, 'published curve consistency')
   }
+  function hourly() {
+    assert.ok(ok)
+    assert.equal(run([here('src/update.mjs')], { ...offline, GITHUB_ACTIONS: 'true' }).status, 0, 'hourly pass')
+    assert.equal(run(['--test', here('test/invariants.test.mjs')], offline).status, 0, 'hourly scan invariants')
+  }
   const build = () => {
     assert.ok(ok, 'never build a failed pass')
     for (const dir of ['site', 'dashboard', 'node_modules']) fs.symlinkSync(here(dir), file(dir), 'dir')
@@ -80,7 +85,7 @@ export function replay(t, scenario = 'normal') {
       const hourlyPass = run([here('src/update.mjs')], { ...vars, GITHUB_ACTIONS: 'true' })
       assert.equal(hourlyPass.status, 1)
       assert.match(hourlyPass.stderr, /Accounting unavailable: transfer reconciliation failed/)
-      assert.doesNotMatch(hourlyPass.stderr, /wallet balance does not match|ambiguous payment|one-sided internal/)
+      assert.doesNotMatch(hourlyPass.stderr, /wallet balance does not match|ambiguous payment|one-sided internal|unverified direct collect|position history/)
       assert.match(json('data/cache/last-error.json').text, reason)
       assert.deepEqual(out(), previous)
       const kept = cache()
@@ -128,5 +133,5 @@ export function replay(t, scenario = 'normal') {
     assert.equal(child.status, 1)
     assert.ok(child.stderr.includes('Transfer reconciliation') && child.stderr.includes(reason), 'wrong rejection reason')
   }
-  return { ok, build, json, rejectNext, interruptNext, rejectedFor, hit: (name) => fs.existsSync(file(name)) }
+  return { ok, build, json, hourly, rejectNext, interruptNext, rejectedFor, hit: (name) => fs.existsSync(file(name)) }
 }

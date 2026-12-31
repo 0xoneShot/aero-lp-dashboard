@@ -31,6 +31,44 @@ async function serve(t, dir) {
   return 'http://127.0.0.1:' + server.address().port
 }
 
+async function localPage(t) {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH || (fs.existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
+    args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ serviceWorkers: 'block', timezoneId: 'Asia/Shanghai', viewport: { width: 390, height: 844 } })
+  page.setDefaultTimeout(5000)
+  return page
+}
+
+for (const [good, fault, owner, receiver] of [
+  ['fees', 'wrong-owner', '现值 $1,000，投入 $993', '现值 $2,507，投入 $2,507'],
+  ['split', 'missed-decrease', '现值 $900，投入 $893', '现值 $2,607，投入 $2,607'],
+]) {
+  test('direct collect ' + good + ': after rejecting ' + fault + ' show the previous encrypted reports', { timeout: 60_000 }, async (t) => {
+    const run = replay(t, 'direct-collect-' + good)
+    run.rejectNext('direct-collect-' + fault, { hourly: true, reason: /unverified position history/ })
+    const origin = await serve(t, run.build())
+    const page = await localPage(t)
+    await page.context().route('**/*', (route) => new URL(route.request().url()).origin === origin
+      ? route.continue() : route.fulfill({ json: [] }))
+    await page.clock.setFixedTime(new Date('2027-01-02T04:01:00Z'))
+    await page.goto(origin)
+    await page.locator('#gate-input').fill([a, b].join('\n'))
+    await page.locator('#gate-go').click()
+    for (const [scope, figures, pnl] of [
+      [null, '现值 $3,507，投入 $3,500', '+$6.99'], ['Alpha', owner, '+$6.99'], ['Beta', receiver, '$0.00'],
+    ]) {
+      if (scope) await page.locator('.lp-scope button').filter({ hasText: scope }).click()
+      await page.locator('#k-invested').filter({ hasText: figures }).waitFor()
+      assert.equal(await page.locator('#k-invested').innerText(), figures)
+      assert.equal(await page.locator('#k-pnl').innerText(), pnl)
+      if (scope !== 'Beta') assert.equal(await page.locator('#k-earn').innerText(), '$7.00')
+    }
+  })
+}
+
 test('decrypt, change scope, lose a view, switch wallets mid-refresh and age a live quote', { timeout: 60_000 }, async (t) => {
   // A credit 10 s beyond the displayed cutoff must not show as a $98 profit.
   const run = replay(t, 'late')
@@ -49,13 +87,7 @@ test('decrypt, change scope, lose a view, switch wallets mid-refresh and age a l
   const collected = linked.build()
   const dir = run.build()
   const origin = await serve(t, dir)
-  const browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM_PATH || (fs.existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
-    args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
-  })
-  t.after(() => browser.close())
-  const page = await browser.newPage({ serviceWorkers: 'block', timezoneId: 'Asia/Shanghai', viewport: { width: 390, height: 844 } })
-  page.setDefaultTimeout(5000)
+  const page = await localPage(t)
   const errors = []
   page.on('pageerror', () => errors.push('page error'))
   page.on('console', (m) => { if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) errors.push('console error') })

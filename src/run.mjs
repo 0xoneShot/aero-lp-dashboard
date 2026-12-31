@@ -4,10 +4,11 @@
 // every chain's events and snapshots are placed on, and its pools price everything.
 import fs from 'node:fs'
 import path from 'node:path'
-import { client, clientOf, pmap } from '../lib/rpc.mjs'
+import { client, clientOf, pmap, rawRpc } from '../lib/rpc.mjs'
 import { scan } from '../lib/scan.mjs'
 import { reconcileBalances, reconcileEvent } from '../lib/reconcile.mjs'
 import { linkDirectCollects } from '../lib/collect.mjs'
+import { collectReadBudget } from '../lib/collect-history.mjs'
 import { buildLedger, isExternal, owedPrincipal, positionsAt, gaugesAt, accountKind } from '../lib/ledger.mjs'
 import { escrowByAsset } from '../lib/orders.mjs'
 import { matchCrossChain } from '../lib/crosschain.mjs'
@@ -483,9 +484,18 @@ for (const w of WALLETS) {
   check(CHAINS.base, state, snaps[w.key], balanceBlocks)
   for (const x of Object.values(ext)) check(x.chain, x.state, x.snaps[w.key], [x.chain.scanFromBlock, ...x.at.values()])
 }
+const readCollect = collectReadBudget()
 for (const chain of Object.values(CHAINS)) {
   const receipts = stateFor(chain.key === 'base' ? state : ext[chain.key].state, BASE_READY).txs
-  await linkDirectCollects({ chain, wallets: BASE_READY, ledger, receipts, pairOf, overrides })
+  const urls = (FRESH && chain.rpc.freshLogs) || chain.rpc.logs
+  const through = chain.key === 'base' ? head : ext[chain.key].through
+  const snapshots = chain.key === 'base' ? snaps : ext[chain.key].snaps
+  const evidence = {
+    through, closing: new Map(BASE_READY.map((w) => [w.address, snapshots[w.key][through]])),
+    client: clientOf(chain), read: readCollect, owedAt: owedBooks[chain.key].owedAt,
+    logRequest: (filter, ms, fallback) => rawRpc((fallback && urls[1]) || urls[0], 'eth_getLogs', [filter], ms),
+  }
+  await linkDirectCollects({ chain, wallets: BASE_READY, ledger, receipts, pairOf, overrides, evidence })
 }
 // One snapshot per wallet and moment for every chain: another chain's balances (its native ETH adding
 // to ETH) and positions join Base's, each position keeping its chain and that chain's block; `parts`

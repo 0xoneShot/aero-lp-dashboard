@@ -48,13 +48,31 @@ test('direct collect needs matching ownership, ticks, token amounts, order and a
   const manager = collect(1, WB, 3, 7)
   const pay0 = transfer(WETH, POOL, WB, 3), pay1 = transfer(USDC, POOL, WB, 7)
   const payout = [pay0, pay1, pool, manager]
-  async function check(logs, { gauge, wallet = WA, overrides = {}, prior = [], other = [] } = {}) {
-    const receipt = { hash: 'tx', from: WA, to: NPM, block: 101, status: 'success', logs: logs.map((l, logIndex) => ({ ...l, logIndex })) }
-    const ledger = ledgerOf([...prior, receipt], { seed: [{ wallet, npm: NPM, tokenId: '1', gauge }, ...other], overrides })
-    for (const w of WALLETS) for (const e of ledger[w.key].events) Object.assign(e, { chain: 'base', chainBlock: e.block })
-    const chain = CHAINS.base
-    await linkDirectCollects({ chain, wallets: WALLETS, ledger, receipts: { tx: receipt }, pairOf: () => pair, overrides })
-    for (const w of WALLETS) for (const e of ledger[w.key].events) {
+  async function check(logs, { gauge, wallet = WA, actual = wallet, caller = WA, force, prior = [], other = [], single = false } = {}) {
+    const tx = (block, from, list) => ({
+      hash: num(block), from, to: NPM, block, index: 0, status: 'success', logs: list.map((l, logIndex) => ({ ...l, logIndex })),
+    })
+    const mint = tx(99, wallet, [transfer(USDC, wallet, POOL, 50), nft(ZERO, wallet, 1), increase(1, 10, 0, 50),
+      ...(gauge ? [nft(wallet, gauge, 1), deposit(gauge, wallet, 1)] : [])])
+    const history = [mint, ...prior.map((x) => tx(100, EOA, x.logs)), tx(101, caller, logs)]
+    const receipts = Object.fromEntries(history.map((r) => [r.hash, r]))
+    const overrides = { [num(101)]: force }
+    const wallets = single ? WALLETS.filter((w) => w.address === wallet) : WALLETS
+    const ledger = ledgerOf(history, { wallets, seed: other, overrides })
+    for (const w of wallets) for (const e of ledger[w.key].events) Object.assign(e, { chain: 'base', chainBlock: e.block })
+    const chain = { ...CHAINS.base, scanFromBlock: 98 }
+    const evidence = {
+      through: 102, owedAt: ledger.owedAt, read: (fn) => fn(),
+      closing: new Map([[wallet, { positions: [{ npm: NPM, tokenId: '1', liquidity: prior.length ? 8n : 10n }] }]]),
+      client: { readContract: ({ functionName, blockNumber }) => functionName === 'ownerOf' ? actual :
+        [0n, ZERO, WETH, USDC, 100, 100, 200, prior.length ? 8n : 10n, 0n, 0n, 0n, prior.length && blockNumber === 100n ? 5n : 0n] },
+      logRequest: (filter) => history.flatMap((r) => r.logs.filter((l) => l.address === NPM &&
+        filter.topics.every((s, i) => !s || [s].flat().includes(l.topics[i]))).map((l) => ({
+        ...l, transactionHash: r.hash, blockNumber: num(r.block), blockHash: num(r.block + 1), transactionIndex: num(0), logIndex: num(l.logIndex), removed: false,
+      }))),
+    }
+    await linkDirectCollects({ chain, wallets, ledger, receipts, pairOf: () => pair, overrides, evidence })
+    for (const w of wallets) for (const e of ledger[w.key].events) {
       const paired = (xs) => xs.map((x) => ({ ...x, ...pair }))
       const flows = e.legs.filter((g) => isExternal(g.cls)).map((g) => ({ ...g, kind: g.cls, chain: 'base', hash: e.hash, block: e.block }))
       reconcileEvent(e, { chain, wallet: w, flows, liquidity: paired(e.lp), fees: paired(e.fees), owed: paired(e.owed), orders: [] })
@@ -62,7 +80,7 @@ test('direct collect needs matching ownership, ticks, token amounts, order and a
     return ledger
   }
   const direct = await check(payout)
-  assert.deepEqual(direct.a.events[0].legs.map((g) => [g.cls, g.cp, g.amount]), [['between', WB, -3n], ['between', WB, -7n]])
+  assert.deepEqual(direct.a.events.at(-1).legs.map((g) => [g.cls, g.cp, g.amount]), [['between', WB, -3n], ['between', WB, -7n]])
   assert.deepEqual(direct.b.events[0].legs.map((g) => [g.cls, g.cp, g.amount]), [['between', WA, 3n], ['between', WA, 7n]])
   const prior = [{ hash: 'before', logs: [decrease(1, 2, 0, 5)] }]
   const later = (await check(payout, { prior })).a.events.at(-1)
@@ -70,8 +88,17 @@ test('direct collect needs matching ownership, ticks, token amounts, order and a
   assert.deepEqual(later.fees.map((f) => [f.amount0, f.amount1]), [[3n, 2n]])
   // An approved operator sending the owner their own fees makes no transfer.
   const own = await check(payout, { wallet: WB })
-  assert.deepEqual(own.b.events[0].legs.map((g) => g.cls), ['internal', 'internal'])
-  for (const options of [{ gauge: GAUGE }, { overrides: { tx: { a: 'transfer' } } }, { overrides: { tx: { b: 'transfer' } } }]) {
+  assert.deepEqual(own.b.events.at(-1).legs.map((g) => g.cls), ['internal', 'internal'])
+  for (const caller of [WB, EOA]) {
+    const options = { wallet: WB, caller, single: true }
+    const solo = await check(payout, { ...options, prior })
+    assert.deepEqual(solo.b.events.at(-1).fees.map((f) => [f.amount0, f.amount1]), [[3n, 2n]])
+    await assert.rejects(check(payout, { ...options, actual: WA }), /unverified position history/)
+    await assert.rejects(check([pay0, transfer(USDC, FAKE, WB, 7), pool, manager], options), /unverified direct collect/)
+    await assert.rejects(check([pay0, pay1, pool], options), /unverified direct collect/)
+  }
+  for (const caller of [WA, EOA]) await assert.rejects(check(payout, { wallet: WB, actual: WA, caller }), /unverified position history/)
+  for (const options of [{ gauge: GAUGE }, { force: { a: 'transfer' } }, { force: { b: 'transfer' } }]) {
     await assert.rejects(check(payout, options), /unverified direct collect/)
   }
   const burn = { address: POOL, topics: range(TOPIC.PoolBurn), data: words(2, 0, 5) }

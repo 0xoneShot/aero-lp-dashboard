@@ -10,10 +10,19 @@ assert.ok(process.env.AERO_CONFIG && process.env.SCENARIO)
 globalThis.fetch = async (_, init) => {
   const { method, params: [filter] } = JSON.parse(init.body)
   assert.equal(method, 'eth_getLogs')
-  const result = raw && Number(filter.fromBlock) <= trade.block && trade.block <= Number(filter.toBlock)
-    ? trade.logs.filter((l) => filter.topics.every((topic, i) => !topic || [topic].flat().includes(l.topics[i])))
-      .map((l) => ({ ...l, transactionHash: trade.hash, blockNumber: '0x' + trade.block.toString(16) }))
-    : []
+  const from = Number(filter.fromBlock), through = Number(filter.toBlock)
+  if (filter.address === npm) {
+    assert.ok(collect && from >= mint.block && through <= base && through - from < 1000)
+    const type = filter.topics[3] === hex(1) ? 'transfers' : 'positions'
+    assert.equal(filter.topics[type === 'transfers' ? 3 : 1], hex(1))
+    hit((process.env.AERO_FRESH ? 'fresh-' : 'safe-') + scenario + '-' + type)
+  }
+  const result = archive.filter((r) => from <= r.block && r.block <= through).flatMap((r) =>
+    r.logs.filter((l) => (!filter.address || filter.address === l.address) &&
+      filter.topics.every((topic, i) => !topic || [topic].flat().includes(l.topics[i])))
+      .map((l) => ({ ...l, transactionHash: r.hash, transactionIndex: '0x' + r.index.toString(16),
+        logIndex: '0x' + l.logIndex.toString(16), removed: false, blockHash: hex(r.block + 1),
+        blockNumber: '0x' + r.block.toString(16) })))
   if (result.length) hit('logs')
   return Response.json({ id: 1, jsonrpc: '2.0', result })
 }
@@ -72,16 +81,22 @@ const gas = 4_000_000_000_000n
 // Remove $100 of liquidity (ceil(1e8 / (1.0001**-101000 - 1.0001**-102000))).
 // The manager directs the pool to pay this and $7 in fees straight to B.
 const removed = 25568743857769n
-const payout = 107_000000n
+const feesOnly = scenario === 'direct-collect-fees'
+const split = ['direct-collect-split', 'direct-collect-missed-decrease', 'direct-collect-bad-liquidity'].includes(scenario)
+const wrongOwner = ['direct-collect-wrong-owner', 'direct-collect-owner-conflict'].includes(scenario)
+const payout = feesOnly ? 7_000000n : 107_000000n
 const poolTopic = toEventSelector('Collect(address,address,int24,int24,uint128,uint128)')
 const burnTopic = toEventSelector('Burn(address,int24,int24,uint128,uint256,uint256)')
 const tick = (v) => hex(BigInt.asUintN(256, BigInt(v)))
 const extra = scenario === 'direct-collect-extra' ? 1n : 0n
-const trade = collect ? tx(base - 25, a, npm, [
+const decrease = [
   { address: pool, topics: [burnTopic, hex(npm), tick(-204000), tick(-202000)], data: hex(removed, 0, 100_000000) },
   ...(scenario === 'direct-collect-no-decrease' ? [] : [
     { address: npm, topics: [TOPIC.DecreaseLiquidity, hex(1)], data: hex(removed, 0, 100_000000) },
   ]),
+]
+const trade = collect ? tx(base - 25, a, npm, [
+  ...((feesOnly || split) ? [] : decrease),
   { address: pool, topics: [burnTopic, hex(npm), tick(-204000), tick(-202000)], data: hex(0, 0, 0) },
   send(USDC, pool, b, payout),
   ...(extra ? [send(USDC, sender, b, extra)] : []),
@@ -97,6 +112,24 @@ const trade = collect ? tx(base - 25, a, npm, [
   rawSwap[1] === 'out' ? send(USDC, a, sender, 200_000000) : send(USDC, rawSwap[1] === 'split' ? pool : sender, a, 200_000000),
   rawSwap[2] === 'out' ? send(dust, a, pool, 1n) : send(dust, pool, a, 1n),
 ])
+
+// Independent position index includes actions that a wallet-topic scan misses.
+const mint = tx(base - 50, a, npm, [
+  ...(scenario === 'mixed-lp' ? [send(USDC, sender, a, 200_000000)] : []),
+  btcLp ? send(wbtc, a, pool, 1_00000000) : send(USDC, a, pool, 500_000000),
+  { address: npm, topics: [TOPIC.Transfer, hex(ZERO), hex(a), hex(1)], data: '0x' },
+  { address: npm, topics: [TOPIC.IncreaseLiquidityV3, hex(1)], data: hex(liquidity, btcLp ? 1_00000000 : 0, btcLp ? 0 : 500_000000, BigInt(tick(-204000)), BigInt(tick(-202000))) },
+  ...(staked ? [
+    { address: npm, topics: [TOPIC.Transfer, hex(a), hex(gauge), hex(1)], data: '0x' },
+    { address: gauge, topics: [TOPIC.GaugeDeposit, hex(a), hex(a), hex(1)], data: '0x' },
+  ] : []),
+])
+const earlier = tx(base - 30, sender, npm, decrease)
+const moved = tx(base - 35, sender, npm, [
+  { address: npm, topics: [TOPIC.Transfer, hex(a), hex(b), hex(1)], data: '0x' },
+])
+const archive = [mint, ...(split && scenario !== 'direct-collect-bad-liquidity' ? [earlier] : []),
+  ...(scenario === 'direct-collect-wrong-owner' ? [moved] : []), ...(raw ? [trade] : [])]
 
 if (process.env.SEED) {
   fs.mkdirSync('data/cache', { recursive: true })
@@ -127,16 +160,8 @@ if (process.env.SEED) {
         send(USDC, scenario === 'swap' ? pool : sender, a, 20_000000),
         ...(scenario === 'mixed-dust' ? [send(dust, a, pool, 1n)] : []),
       ]))
-      txs.push(tx(base - 50, a, npm, [
-        ...(scenario === 'mixed-lp' ? [send(USDC, sender, a, 200_000000)] : []),
-        btcLp ? send(wbtc, a, pool, 1_00000000) : send(USDC, a, pool, 500_000000),
-        { address: npm, topics: [TOPIC.Transfer, hex(ZERO), hex(a), hex(1)], data: '0x' },
-        { address: npm, topics: [TOPIC.IncreaseLiquidityV3, hex(1)], data: hex(liquidity, btcLp ? 1_00000000 : 0, btcLp ? 0 : 500_000000, 0, 0) },
-        ...(staked ? [
-          { address: npm, topics: [TOPIC.Transfer, hex(a), hex(gauge), hex(1)], data: '0x' },
-          { address: gauge, topics: [TOPIC.GaugeDeposit, hex(a), hex(a), hex(1)], data: '0x' },
-        ] : []),
-      ]))
+      txs.push(mint)
+      if (scenario === 'direct-collect-split') txs.push(earlier)
     }
     if (bridge && ['base', 'op'].includes(c.key)) {
       const router = across(c)
@@ -242,12 +267,20 @@ for (const c of Object.values(CHAINS)) {
           return 0n
         case 'symbol': return 'UNKNOWN'
         case 'allPoolsLength': return 0n
-        case 'ownerOf': return staked ? gauge : a
+        case 'ownerOf':
+          if (collect && n === trade.block - 1) hit('owner-before')
+          if (collect && n === trade.block) hit('owner-after')
+          if (wrongOwner && n >= moved.block) return b
+          return staked ? gauge : a
         case 'stakedContains': return true
         case 'deferredEmissions': return 0n
         case 'earned': return 5n * 10n ** 18n
         case 'positions':
-          if (collect && n >= trade.block) return [0n, ZERO, WETH, USDC, 100, -204000, -202000, liquidity - removed]
+          if (collect) {
+            const reduced = !feesOnly && n >= (split ? earlier.block : trade.block)
+            const owed = split && reduced && n < trade.block ? 100_000000n : 0n
+            return [0n, ZERO, WETH, USDC, 100, -204000, -202000, reduced ? liquidity - removed : liquidity, 0n, 0n, 0n, owed]
+          }
           if (btcLp) return [0n, ZERO, wbtc, USDC, 100, 64000, 66000, liquidity]
           return [0n, ZERO, scenario.startsWith('fees-') ? wbtc : WETH, USDC, 100, -204000, -202000, liquidity]
         case 'getPool': return pool
