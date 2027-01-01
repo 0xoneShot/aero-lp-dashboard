@@ -1,0 +1,81 @@
+name: One isolated current check
+on:
+  push:
+    branches: [dev-current-once-7a2a62a]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: >-
+      github.repository == '0xoneshot/aero-lp-dashboard' &&
+      github.event.created && !github.event.forced &&
+      github.run_attempt == '1' && github.sha == github.event.after &&
+      github.ref == 'refs/heads/dev-current-once-7a2a62a'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify isolated overlay
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 7a2a62a056432c668e7c77a28c2b94cc0a43dbdd
+          test "$(git diff --name-only HEAD^ HEAD | grep -v '^diag/')" = .github/workflows/current-once.yml
+          cmp diag/once.yml.in .github/workflows/current-once.yml
+          npm ci --ignore-scripts --no-audit --no-fund
+          git apply diag/instrument.patch
+          cp diag/check-current.mjs scripts/
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache.enc
+          key: scan-cache-${{ github.run_id }}-1
+          restore-keys: scan-cache-
+      - uses: actions/cache/restore@v4
+        with:
+          path: requests.enc
+          key: requests-${{ github.run_id }}-1
+          restore-keys: requests-
+      - name: Verify encrypted views before bounded reads
+        env:
+          AERO_CONFIG: ${{ secrets.AERO_CONFIG }}
+          FULL: 'false'
+        run: |
+          set -eu
+          umask 077
+          ulimit -c 0
+          end=$((SECONDS+105))
+          code=0
+          report=$(mktemp)
+          trap 'rm -f "$report"' EXIT
+          timeout -k 2 100 node scripts/cache-crypt.mjs check-current 3>"$report" >/dev/null 2>&1 || code=$?
+          unset AERO_CONFIG
+          if (( SECONDS < end )); then sleep "$((end-SECONDS))"; fi
+          stage=$(cat "$report")
+          case "$code:$stage" in
+            0:CHECKED) exit 0 ;;
+            124:*|137:*) exit 24 ;;
+            1:CACHE) exit 31 ;;
+            1:REQUESTS) exit 32 ;;
+            1:INVENTORY_MISMATCH) exit 33 ;;
+            1:STORE|1:INVENTORY) exit 34 ;;
+            1:VIEW_HTTP) exit 41 ;;
+            1:VIEW_MISSING) exit 42 ;;
+            1:VIEW_FORMAT) exit 43 ;;
+            1:VIEW_AUTH) exit 44 ;;
+            1:VIEW_SCOPE) exit 45 ;;
+            1:VIEW_BATCH) exit 46 ;;
+            1:SOURCE_BUDGET) exit 51 ;;
+            1:SOURCE_HTTP) exit 52 ;;
+            1:SOURCE_RPC) exit 53 ;;
+            1:SOURCE_TIMEOUT) exit 54 ;;
+            1:SOURCE_STATE|1:SOURCE) exit 55 ;;
+            1:STAGING) exit 61 ;;
+            *) exit 70 ;;
+          esac

@@ -1,0 +1,192 @@
+diff --git a/lib/config.mjs b/lib/config.mjs
+index f7e9f83..1af184d 100644
+--- a/lib/config.mjs
++++ b/lib/config.mjs
+@@ -1,3 +1,4 @@
++import { inventory } from '../scripts/check-current.mjs'
+ // Everything the pipeline needs to know about the wallets and the Base contracts it reads.
+ // Addresses are lowercase.
+ import fs from 'node:fs'
+@@ -32,7 +33,7 @@ export const BASE_WALLETS = CONFIG.wallets
+ // failed or ran out of time): this run tracks the configured wallets alone. The added ones' scan records are
+ // kept as they stand (lib/scan.mjs), so the next run picks them up where they were.
+ const PAUSED = process.env.AERO_PAUSE_EXTRAS === '1'
+-const STORE = BASE_WALLETS.length ? readStore() : { extras: [], groups: [] }
++const STORE = BASE_WALLETS.length ? (inventory ?? readStore()) : { extras: [], groups: [] }
+ const baseAddrs = new Set(BASE_WALLETS.map((w) => w.address)), baseKeys = new Set(BASE_WALLETS.map((w) => w.key))
+ // Names compared as they read: case, spaces and marks aside, and the letters easily taken for one another.
+ const fold = (s) => String(s).normalize('NFKC').toLowerCase().replace(/[\s._·()\-]/g, '').replace(/[1iıl|]/g, 'l').replace(/0/g, 'o').replace(/计/g, '計')
+diff --git a/scripts/cache-crypt.mjs b/scripts/cache-crypt.mjs
+index f8f5839..c40530b 100644
+--- a/scripts/cache-crypt.mjs
++++ b/scripts/cache-crypt.mjs
+@@ -1,3 +1,4 @@
++import { mark, result } from './check-current.mjs'
+ // Encrypts the scan cache before it goes into the (public repository's) Actions cache, and back.
+ // The key is derived from AERO_CONFIG, which only this repository's workflows can read.
+ //   node scripts/cache-crypt.mjs seal          -> cache.enc from data/cache/*.json
+@@ -40,18 +41,32 @@ function open(file) {
+   try { return JSON.parse(text) } catch { throw new Error(`${file} opened, but what is in it does not read as the files sealed into it`) }
+ }
+
+-if (process.argv[2] === 'current') {
++if (process.argv[2] === 'check-current') {
++  let ok = false
+   try {
+     if (process.env.FULL !== 'false') throw Error()
+-    const cache = open(FILE), requests = open(REQUESTS)
++    mark('CACHE')
++    const cache = open(FILE)
++    mark('REQUESTS')
++    const requests = open(REQUESTS)
++    mark('INVENTORY_MISMATCH')
+     for (const f of ['extras.json', 'secret.json']) {
+-      if (!cache[f] || cache[f] !== requests[f] || cache[f] !== fs.readFileSync(path.join(DIR, f), 'utf8')) throw Error()
++      if (!cache[f] || cache[f] !== requests[f]) throw Error()
+     }
++    mark('STORE')
+     const store = JSON.parse(cache['extras.json']), keys = JSON.parse(cache['secret.json'])
+     if (!storeOk(store) || !Number.isSafeInteger(store.gen) || store.gen < 1 || keys.v !== 1 || !keys.jwk) throw Error()
++    if (cache['extras.bad.json'] || fs.existsSync(DIR)) throw Error()
++    // Load just the authenticated inventory in memory, never unpack the scan.
++    const { setInventory } = await import('./check-current.mjs')
++    setInventory(store)
++    mark('INVENTORY')
+     const { prepare } = await import('./current-job.mjs')
+     await prepare(store, keys.pub)
++    ok = true
+   } catch { process.exitCode = 1 }
++  fs.writeSync(3, result(ok))
++
+ } else if (process.argv[2] === 'seal') {
+   const files = Object.fromEntries(fs.readdirSync(DIR).filter((f) => f.endsWith('.json')).map((f) => [f, fs.readFileSync(path.join(DIR, f), 'utf8')]))
+   seal(files, FILE, 1024 * 1024)
+diff --git a/scripts/current-job.mjs b/scripts/current-job.mjs
+index 6686978..31be97d 100644
+--- a/scripts/current-job.mjs
++++ b/scripts/current-job.mjs
+@@ -1,3 +1,4 @@
++import { mark } from './check-current.mjs'
+ // Quick refresh only. Read the authenticated inventory, never the failed
+ // pass's output. All source calls are serial and have no retry or fallback.
+ import fs from 'node:fs'
+@@ -40,14 +41,18 @@ function bounded() {
+         const delay = last + 200 - performance.now()
+         if (delay > 0) await wait(Math.ceil(delay))
+         last = performance.now()
++        mark('SOURCE_BUDGET')
+         need(++sent <= 400 && last < deadline)
+         const id = sent
++        mark('SOURCE_HTTP')
+         const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+           redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(6000),
+           body: JSON.stringify({ jsonrpc: '2.0', id, method, params: params ?? [] }) })
+-        need(r.status === 200 && !r.headers.has('retry-after'))
++        if (r.status !== 200 || r.headers.has('retry-after')) throw Error()
++        mark('SOURCE_RPC')
+         const a = await r.json()
+         need(a?.id === id && a.jsonrpc === '2.0' && !a.error && a.result != null)
++        mark('SOURCE_STATE')
+         return a.result
+       },
+     }, { retryCount: 0 }) })
+@@ -60,5 +65,5 @@ export async function prepare(store, jobPublic) {
+   const otherViews = inventory(store, config)
+   const dir = await stageCurrent({ work: '.', wallets: config.BASE_WALLETS, otherViews, jobPublic,
+     chains: Object.values(config.CHAINS), clientOf: bounded(), fetchView: fetch })
+-  fs.renameSync(dir, 'public')
++  fs.rmSync(dir, { recursive: true })
+ }
+diff --git a/scripts/current-site.mjs b/scripts/current-site.mjs
+index 283695d..8a6c361 100644
+--- a/scripts/current-site.mjs
++++ b/scripts/current-site.mjs
+@@ -1,3 +1,4 @@
++import { mark, stage, counts } from './check-current.mjs'
+ // Local only. No default fetch, RPC or deployment. The active view inventory
+ // must be supplied by the trusted caller. Never import deployed HTML or JS.
+ import fs from 'node:fs'
+@@ -10,19 +11,25 @@ const need = ok => { if (!ok) throw Error('CURRENT_UNAVAILABLE') }
+ const origin = 'https://0xoneshot.github.io/aero-lp-dashboard/'
+ async function existing(fetchView, file, addresses) {
+   const url = origin + file
++  mark('VIEW_HTTP')
+   const response = await fetchView(url, { redirect: 'error', credentials: 'omit', cache: 'no-store',
+     referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(10000) })
++  if (response.status === 404 && response.url === url && !response.redirected) mark('VIEW_MISSING')
+   need(response.status === 200 && response.url === url && !response.redirected)
+   const bytes = await response.bytes()
+   need(bytes.length <= 8 * 1024 * 1024)
++  mark('VIEW_FORMAT')
+   const body = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+   const { v, iv, ct, snapshot } = JSON.parse(body)
+   const legacy = JSON.stringify({ v, iv, ct })
+   need(v === 1 && typeof iv === 'string' && typeof ct === 'string' && JSON.stringify({ v, iv, ct, snapshot }) === body)
+   const history = createHash('sha256').update(legacy).digest('hex')
++  mark('VIEW_AUTH')
+   const view = await decryptView(addresses, legacy)
++  mark('VIEW_SCOPE')
+   need(!view.current && Array.isArray(view.summary) && Array.isArray(view.daily) && view.daily.length)
+   if (snapshot !== undefined) {
++    mark('VIEW_AUTH')
+     const prior = await decryptView(addresses, JSON.stringify(snapshot))
+     need(prior.history === history && Array.isArray(prior.current))
+     view.current = prior.current
+@@ -39,13 +46,24 @@ export async function stageCurrent({ work, fetchView, jobPublic, wallets, otherV
+   if (wallets.length > 1) sets.push(wallets)
+   const active = sets.length
+   sets.push(...otherViews)
+-  let asOf
++  counts.expected = sets.length
++  let failure, asOf
+   for (const set of sets) {
+     const addresses = set.map(w => w.address)
+     const { name } = await deriveView(addresses)
+     const file = 'data/' + name + '.json'
+     need(set.length && !views.some(x => x.file === file))
+-    const old = await existing(fetchView, file, addresses)
++    let old
++    try {
++      old = await existing(fetchView, file, addresses)
++      counts.authenticated++
++    } catch {
++      if (stage === 'VIEW_MISSING') counts.missing++
++      else counts.rejected++
++      if (!failure || failure === 'VIEW_MISSING') failure = stage
++      continue
++    }
++    mark('VIEW_SCOPE')
+     const { view } = old
+     const expected = new Set(set.map(w => w.key))
+     if (set.length > 1) expected.add('total')
+@@ -61,6 +79,9 @@ export async function stageCurrent({ work, fetchView, jobPublic, wallets, otherV
+     }
+     views.push({ addresses, file, view, set, old })
+   }
++  if (failure) { mark(failure); throw Error() }
++  need(counts.expected === counts.authenticated && !counts.missing && !counts.rejected)
++  mark('VIEW_BATCH')
+   // All individual and combined views must describe the same prior batch.
+   // Never discard a known stake by selecting a less complete copy.
+   const batch = views.slice(0, active)
+@@ -86,12 +107,19 @@ export async function stageCurrent({ work, fetchView, jobPublic, wallets, otherV
+   for (const c of chains) {
+     const proof = proofs.get(c.key)
+     const previous = proof && wallets.map(w => proof.portfolios.get(w.key))
+-    const next = await currentChain(c, clientOf(c), wallets, hints, now, previous)
++    mark('SOURCE')
++    let next
++    try { next = await currentChain(c, clientOf(c), wallets, hints, now, previous) }
++    catch (e) {
++      if (e?.name === 'TimeoutError' || e?.cause?.name === 'TimeoutError') mark('SOURCE_TIMEOUT')
++      throw Error()
++    }
+     if (proof && next.number === proof.number) {
+       need(next.hash === proof.hash && next.at === proof.at && JSON.stringify(next.portfolios) === JSON.stringify(previous))
+     }
+     readings.push(next)
+   }
++  mark('STAGING')
+   const updates = new Map()
+   for (const { addresses, file, view, set, old: { v, iv, ct, history } } of views) {
+     if (updates.size >= active) {
