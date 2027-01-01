@@ -420,12 +420,13 @@ test('independent snapshot after HISTORY failure, historical encrypted views unc
   const wallets = [{ key: 'a', address: a }, { key: 'b', address: b }]
   function clientOf(c, fault = '') {
     let blocks = 0
-    const fixed = q => assert.equal(q.blockNumber, 777n)
+    const height = fault === 'silent' ? 778n : 777n
+    const fixed = q => assert.equal(q.blockNumber, height)
     return {
       getChainId: () => c.id,
       getBlock(q) {
         if (blocks++) fixed(q)
-        return { number: 777n, timestamp: BigInt(now() / 1000 - (fault === 'late' ? 3600 : 2)),
+        return { number: height, timestamp: BigInt(now() / 1000 - (fault === 'late' ? 3600 : 2)),
           hash: '0x' + (fault === 'reorg' && blocks === 3 ? '2' : '1').repeat(64) }
       },
       getBalance(q) { fixed(q); return 0n },
@@ -434,7 +435,7 @@ test('independent snapshot after HISTORY failure, historical encrypted views unc
         fixed(q)
         const { address, functionName: fn, args: [x] } = q
         if (fn === fault) throw Error('source offline')
-        if (fn === 'balanceOf') return address === npm ? (x === a ? 1n : 0n) : address === t1 ? (x === a ? 98765000000n : 321000000n) : 0n
+        if (fn === 'balanceOf') return address === npm ? (x === a ? 1n : 0n) : address === t1 ? (x === a ? (fault === 'changed' ? 888000000n : 98765000000n) : 321000000n) : 0n
         if (fn === 'ownerOf') return x === 1n || fault === 'wrong-owner' ? a : gauge
         if (fn === 'stakedValues') return fault === 'absent' ? undefined : fault === 'silent' ? [] : x === a ? [2n] : []
         const values = { tokenOfOwnerByIndex: 1n, positions: [0, a, t0, t1, 10, -100, 100, 1000000000n],
@@ -508,6 +509,23 @@ test('independent snapshot after HISTORY failure, historical encrypted views unc
   }
   const subset = await currentChain(chain, clientOf(chain, 'large'), wallets, new Map([['a', [{ pool_address: pool }]]]), now)
   assert.ok(subset.portfolios[0].partial && subset.portfolios[0].positions[1].staked)
+  const single = (await deriveView([a])).name + '.json'
+  const mixed = (url, init) => from(url.endsWith(single) ? staged : site)(url, init)
+  const attempt = (fetchView, fault) => stageCurrent({ ...args, fetchView, clientOf: c => clientOf(c, fault) })
+  await assert.rejects(attempt(mixed, 'silent'))
+  await assert.rejects(attempt(from(staged), 'changed'))
+  await attempt(from(staged), '')
+  const group = (await deriveView([a, b])).name + '.json'
+  const broken = JSON.parse(fs.readFileSync(path.join(staged, 'data', group)))
+  broken.iv += '!'
+  assert.equal(await page.evaluate(iv => { try { atob(iv) } catch (e) { return e.name } }, broken.iv), 'InvalidCharacterError')
+  await page.context().route(origin + '/data/' + group, r => r.fulfill({ json: broken }))
+  assert.equal(await page.evaluate(() => window.dash.refresh()), false)
+  broken.iv = broken.iv.slice(0, -1)
+  broken.snapshot.ct += ' '
+  assert.equal(await page.evaluate(() => window.dash.refresh()), false)
+  assert.match(await panel.innerText(), /321 USDC/)
+  assert.equal(await page.locator('#k-pnl').innerText(), '$0.00')
   const before = fs.readdirSync(path.dirname(site))
   for (const fault of ['stakedValues', 'balanceOf', 'silent']) {
     await assert.rejects(stageCurrent({ ...args, fetchView: from(staged), clientOf: c => clientOf(c, fault) }))

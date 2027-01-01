@@ -208,10 +208,16 @@
       if (r.status === 404) return null
       if (!r.ok) throw new Error(String(r.status))
       const { v, iv, ct, snapshot } = await r.json()
-      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv) }, key, unb64(ct))
+      const open = ({ v, iv, ct }) => {
+        const nonce = unb64(iv), data = unb64(ct)
+        if (v !== 1 || nonce.length !== 12 || data.length <= 16 || (data.length - 16) % 32768 ||
+            b64(nonce) !== iv || b64(data) !== ct) throw Error('invalid view')
+        return crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce }, key, data)
+      }
+      const pt = await open({ v, iv, ct })
       const view = JSON.parse(new TextDecoder().decode(pt))
-      if (snapshot) {
-        const bytes = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(snapshot.iv) }, key, unb64(snapshot.ct))
+      if (snapshot !== undefined) {
+        const bytes = await open(snapshot)
         const update = JSON.parse(new TextDecoder().decode(bytes))
         const history = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(JSON.stringify({ v, iv, ct })))))
         if (update.history !== history || !Array.isArray(update.current)) throw Error('invalid snapshot')

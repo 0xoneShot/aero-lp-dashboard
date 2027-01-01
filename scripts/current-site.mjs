@@ -61,10 +61,36 @@ export async function stageCurrent({ work, fetchView, jobPublic, wallets, otherV
     }
     views.push({ addresses, file, view, set, old })
   }
+  // All individual and combined views must describe the same prior batch.
+  // Never discard a known stake by selecting a less complete copy.
+  const batch = views.slice(0, active)
+  const prior = batch.map(x => x.view.current)
+  const proofs = new Map()
+  if (prior.some(Boolean)) {
+    for (const { view, set } of batch) {
+      need(view.current?.length === chains.length)
+      for (const [i, row] of view.current.entries()) {
+        need(row.chain === chains[i].key && row.portfolios.length === set.length)
+        const proof = proofs.get(row.chain) ?? { ...row, portfolios: new Map() }
+        need(row.number === proof.number && row.hash === proof.hash && row.at === proof.at)
+        for (const [j, p] of row.portfolios.entries()) {
+          const old = proof.portfolios.get(p.scope)
+          need(p.scope === set[j].key && (!old || JSON.stringify(old) === JSON.stringify(p)))
+          proof.portfolios.set(p.scope, p)
+        }
+        proofs.set(row.chain, proof)
+      }
+    }
+  }
   const readings = []
   for (const c of chains) {
-    const previous = views[active - 1].view.current?.find(r => r.chain === c.key)?.portfolios
-    readings.push(await currentChain(c, clientOf(c), wallets, hints, now, previous))
+    const proof = proofs.get(c.key)
+    const previous = proof && wallets.map(w => proof.portfolios.get(w.key))
+    const next = await currentChain(c, clientOf(c), wallets, hints, now, previous)
+    if (proof && next.number === proof.number) {
+      need(next.hash === proof.hash && next.at === proof.at && JSON.stringify(next.portfolios) === JSON.stringify(previous))
+    }
+    readings.push(next)
   }
   const updates = new Map()
   for (const { addresses, file, view, set, old: { v, iv, ct, history } } of views) {
