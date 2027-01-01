@@ -73,12 +73,21 @@ test('the fresh pass comes after the cache is sealed and saved, and nothing is s
   assert.ok(at(/scripts\/alerts\.mjs/) < fresh)
 })
 
-test('a fresh pass that fails publishes the hourly pass\'s data in a full run, and nothing in a quick run', () => {
+test('a fresh pass that fails publishes the hourly pass\'s data in a full run, and only independently checked snapshots in a quick run', () => {
   const aside = at(/cp -R out out\.safe/), fresh = at(/id: fresh\n/), check = at(/id: freshtest\n/), back = at(/mv out\.safe out/), build = at(/npm run build:site/)
   assert.ok(aside < fresh && fresh < check && check < back && back < build)
   assert.ok(fullOnly(refresh[aside]))
-  // Only in a full run may the job go on past a failed fresh pass or failed checks.
-  for (const i of [fresh, check]) assert.match(refresh[i], /continue-on-error: \$\{\{ env\.FULL == 'true' \}\}/)
+  // A failed post-update check still blocks quick publication.
+  assert.match(refresh[check], /continue-on-error: \$\{\{ env\.FULL == 'true' \}\}/)
+  assert.match(refresh[fresh], /continue-on-error: true/)
+  const current = at(/id: current\n/)
+  assert.ok(back < current && current < build)
+  assert.equal(ifOf(refresh[current]), "steps.update.outcome == 'skipped' && steps.fresh.outcome == 'failure'")
+  assert.match(refresh[current], /timeout -k 2 100 node scripts\/cache-crypt\.mjs current > \/dev\/null 2>&1/)
+  assert.doesNotMatch(refresh[current], /continue-on-error/)
+  assert.ok(refresh[build].includes("CURRENT_OK: ${{ steps.current.outcome == 'success' }}"))
+  assert.ok(refresh[build].includes("REPORT_OK: ${{ (steps.update.outcome == 'success' && steps.test.outcome == 'success') || (steps.fresh.outcome == 'success' && steps.freshtest.outcome == 'success') }}"))
+  assert.match(refresh[build], /elif .*REPORT_OK.*then\s+npm run build:site\s+else\s+exit 1/)
   // Each with a time limit of its own, minutes not hours: a quick run must be over well before the hour.
   for (const i of [fresh, check]) assert.match(refresh[i], /\n\s+timeout-minutes: [1-9]\n/)
   assert.match(refresh[check], /if: \$\{\{ steps\.fresh\.outcome == 'success' \}\}/)

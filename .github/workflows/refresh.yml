@@ -175,7 +175,7 @@ jobs:
       # files back as they were when it is done, so nothing of it is ever kept. In a full run the hourly pass's
       # checked data is set aside first and published instead if the fresh pass or its checks fail: the page is
       # then some ten minutes behind the chain, as it always was before, which can be a few minutes older than
-      # what the last quick run showed. In a quick run a failure publishes nothing and the page keeps what it has.
+      # what the last quick run showed. A failed quick read can stage only independent balances and LPs with the prior encrypted history.
       - name: Set the hourly pass's data aside
         if: ${{ env.FULL == 'true' }}
         run: rm -rf out.safe && cp -R out out.safe
@@ -184,7 +184,7 @@ jobs:
       # keeps failing is looked into on one's own machine, where it says everything.
       - id: fresh
         name: Fresh pass for the page
-        continue-on-error: ${{ env.FULL == 'true' }}
+        continue-on-error: true
         timeout-minutes: 6
         env:
           AERO_FRESH: 1
@@ -207,7 +207,29 @@ jobs:
       - name: Publish the hourly pass's data instead
         if: ${{ env.FULL == 'true' && (steps.fresh.outcome != 'success' || steps.freshtest.outcome != 'success') }}
         run: rm -rf out && mv out.safe out
-      - run: npm run build:site
+      # Never run this on an hourly failure or a failed post-update test.
+      # The previous encrypted report must open for every authorized view.
+      - id: current
+        if: ${{ steps.update.outcome == 'skipped' && steps.fresh.outcome == 'failure' }}
+        timeout-minutes: 2
+        run: |
+          end=$((SECONDS + 105))
+          status=0
+          timeout -k 2 100 node scripts/cache-crypt.mjs current > /dev/null 2>&1 || status=$?
+          if (( SECONDS < end )); then sleep "$((end - SECONDS))"; fi
+          exit "$status"
+      - name: Select checked reports or isolated current site
+        env:
+          CURRENT_OK: ${{ steps.current.outcome == 'success' }}
+          REPORT_OK: ${{ (steps.update.outcome == 'success' && steps.test.outcome == 'success') || (steps.fresh.outcome == 'success' && steps.freshtest.outcome == 'success') }}
+        run: |
+          if [[ "$CURRENT_OK" == true ]]; then
+            test -s public/index.html
+          elif [[ "$REPORT_OK" == true ]]; then
+            npm run build:site
+          else
+            exit 1
+          fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

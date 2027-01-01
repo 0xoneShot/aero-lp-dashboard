@@ -207,12 +207,21 @@
       const r = await fetch(`data/${name}.json`, { cache: 'no-cache' })
       if (r.status === 404) return null
       if (!r.ok) throw new Error(String(r.status))
-      const { iv, ct } = await r.json()
+      const { v, iv, ct, snapshot } = await r.json()
       const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv) }, key, unb64(ct))
-      return JSON.parse(new TextDecoder().decode(pt))
+      const view = JSON.parse(new TextDecoder().decode(pt))
+      if (snapshot) {
+        const bytes = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(snapshot.iv) }, key, unb64(snapshot.ct))
+        const update = JSON.parse(new TextDecoder().decode(bytes))
+        const history = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(JSON.stringify({ v, iv, ct })))))
+        if (update.history !== history || !Array.isArray(update.current)) throw Error('invalid snapshot')
+        view.current = update.current
+      }
+      return view
     }
     function show(view, fresh) {
       store = Object.fromEntries(IDS.map((id) => [id, { status: 'ok', data: view[id] ?? [] }]))
+      if (Array.isArray(view.current)) store.current = { status: 'ok', data: view.current }
       requests = Array.isArray(view.requests) ? view.requests : []
       added = Array.isArray(view.added) ? view.added : []
       gone = false

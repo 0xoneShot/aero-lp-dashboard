@@ -40,7 +40,19 @@ function open(file) {
   try { return JSON.parse(text) } catch { throw new Error(`${file} opened, but what is in it does not read as the files sealed into it`) }
 }
 
-if (process.argv[2] === 'seal') {
+if (process.argv[2] === 'current') {
+  try {
+    if (process.env.FULL !== 'false') throw Error()
+    const cache = open(FILE), requests = open(REQUESTS)
+    for (const f of ['extras.json', 'secret.json']) {
+      if (!cache[f] || cache[f] !== requests[f] || cache[f] !== fs.readFileSync(path.join(DIR, f), 'utf8')) throw Error()
+    }
+    const store = JSON.parse(cache['extras.json']), keys = JSON.parse(cache['secret.json'])
+    if (!storeOk(store) || !Number.isSafeInteger(store.gen) || store.gen < 1 || keys.v !== 1 || !keys.jwk) throw Error()
+    const { prepare } = await import('./current-job.mjs')
+    await prepare(store, keys.pub)
+  } catch { process.exitCode = 1 }
+} else if (process.argv[2] === 'seal') {
   const files = Object.fromEntries(fs.readdirSync(DIR).filter((f) => f.endsWith('.json')).map((f) => [f, fs.readFileSync(path.join(DIR, f), 'utf8')]))
   seal(files, FILE, 1024 * 1024)
   console.log(`sealed ${Object.keys(files).length} cache files`)

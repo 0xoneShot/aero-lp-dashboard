@@ -390,3 +390,128 @@ for (const scenario of ['forward then reload', 'three idle minutes in the editor
     assert.equal(await at('#lp-asof').innerText(), asOf)
   })
 }
+
+test('independent snapshot after HISTORY failure, historical encrypted views unchanged', { timeout: 90000 }, async t => {
+  const { stageCurrent } = await import('../../scripts/current-site.mjs')
+  const { decryptView } = await import('../../lib/views.mjs')
+  const { currentChain } = await import('../../lib/current.mjs')
+  const run = replay(t, 'direct-collect-route-batch-refund-index-recovered')
+  const site = run.build()
+  run.rejectNext('direct-collect-route-batch-refund-index-gap', { hourly: true, reason: /unverified position history/ })
+  const state = () => ['out', 'data/cache', 'public/data'].flatMap(d => {
+    const dir = path.resolve(site, '..', d)
+    return fs.readdirSync(dir).sort().map(f => [d, f, fs.readFileSync(path.join(dir, f))])
+  })
+  const original = state()
+  assert.equal(original.filter(([d]) => d === 'out').length, 7)
+  const origin = await serve(t, site), page = await localPage(t)
+  await page.context().route('**/*', r => new URL(r.request().url()).origin === origin ? r.continue() : r.fulfill({ json: [] }))
+  const now = () => Date.parse('2027-01-02T07:01:00Z')
+  await page.clock.setFixedTime(new Date(now()))
+  await page.goto(origin)
+  await page.locator('#gate-input').fill([a, b].join('\n'))
+  await page.locator('#gate-go').click()
+  await page.locator('#k-pnl').filter({ hasText: '+$4.99' }).waitFor()
+  const panel = page.locator('#lp-current')
+  assert.equal(await panel.isVisible(), false)
+  const [npm, factory, pool, gauge, impl, t0, t1] = '1234567'.split('').map(n => '0x' + n.repeat(40))
+  const chain = { id: 8453, key: 'base', label: 'Base', safeTag: 'safe', npms: { [npm]: { factory, label: 'V3' } },
+    tokens: { [t0]: { symbol: 'AAA', decimals: 6 }, [t1]: { symbol: 'USDC', decimals: 6 } }, gaugeImpls: { [impl]: true } }
+  const wallets = [{ key: 'a', address: a }, { key: 'b', address: b }]
+  function clientOf(c, fault = '') {
+    let blocks = 0
+    const fixed = q => assert.equal(q.blockNumber, 777n)
+    return {
+      getChainId: () => c.id,
+      getBlock(q) {
+        if (blocks++) fixed(q)
+        return { number: 777n, timestamp: BigInt(now() / 1000 - (fault === 'late' ? 3600 : 2)),
+          hash: '0x' + (fault === 'reorg' && blocks === 3 ? '2' : '1').repeat(64) }
+      },
+      getBalance(q) { fixed(q); return 0n },
+      getCode(q) { fixed(q); return '0x363d3d373d3d3d363d73' + impl.slice(2) + '5af43d82803e903d91602b57fd5bf3' },
+      readContract(q) {
+        fixed(q)
+        const { address, functionName: fn, args: [x] } = q
+        if (fn === fault) throw Error('source offline')
+        if (fn === 'balanceOf') return address === npm ? (x === a ? 1n : 0n) : address === t1 ? (x === a ? 98765000000n : 321000000n) : 0n
+        if (fn === 'ownerOf') return x === 1n || fault === 'wrong-owner' ? a : gauge
+        if (fn === 'stakedValues') return fault === 'absent' ? undefined : fault === 'silent' ? [] : x === a ? [2n] : []
+        const values = { tokenOfOwnerByIndex: 1n, positions: [0, a, t0, t1, 10, -100, 100, 1000000000n],
+          getPool: pool, slot0: [2n ** 96n, fault === 'bad-tick' ? 100 : 0], allPoolsLength: fault === 'large' ? 100n : 1n,
+          factory, allPools: pool, gauge, pool, stakedContains: true }
+        assert.ok(Object.hasOwn(values, fn))
+        return values[fn]
+      },
+    }
+  }
+  const from = (dir, transform = b => b) => async (url, init) => {
+    assert.match(url, /^https:\/\/0xoneshot\.github\.io\/aero-lp-dashboard\/data\/[0-9a-f]{32}\.json$/)
+    assert.equal(init.credentials, 'omit')
+    assert.equal(init.redirect, 'error')
+    const bytes = fs.readFileSync(path.join(dir, 'data', path.basename(url)))
+    return { status: 200, url, redirected: false, bytes: () => transform(bytes) }
+  }
+  const args = { work: path.dirname(site), jobPublic: '', fetchView: from(site), wallets, chains: [chain], clientOf, now }
+  const { encryptView } = await import('../../lib/views.mjs')
+  let sources = 0
+  for (const fail of ['missing', 'tampered', 'scope', 'cutoff']) {
+    const fetchView = from(site, async bytes => {
+      if (fail === 'tampered') return Buffer.from(bytes.toString().replace(/"ct":"./, '"ct":"!'))
+      const view = await decryptView([a], bytes.toString()).catch(() => null)
+      if (!view) return bytes
+      if (fail === 'scope') view.summary[0].scope = 'wrong'
+      if (fail === 'cutoff') view.summary[0].as_of = '2027-01-01T02:03:04Z'
+      return Buffer.from((await encryptView([a], view)).body)
+    })
+    await assert.rejects(stageCurrent({ ...args, clientOf: () => { sources++; throw Error() },
+      fetchView: fail === 'missing' ? async () => ({ status: 404 }) : fetchView }))
+  }
+  assert.equal(sources, 0)
+  const staged = await stageCurrent(args)
+  for (const set of [[a], [b], [a, b]]) {
+    const { name } = await deriveView(set)
+    const read = dir => fs.readFileSync(path.join(dir, 'data', name + '.json'), 'utf8')
+    const { snapshot, ...legacy } = JSON.parse(read(staged))
+    assert.equal(JSON.stringify(legacy), read(site))
+    const { current } = await decryptView(set, JSON.stringify(snapshot))
+    const historical = await decryptView(set, read(staged))
+    assert.deepEqual(historical, await decryptView(set, read(site)))
+    assert.deepEqual(current[0].portfolios.map(p => p.scope), set.map(x => x[2]))
+    assert.ok(!read(staged).includes('98765 USDC'))
+    if (set.includes(a)) assert.equal(current[0].portfolios[0].positions[0].amounts, '4.987272 AAA / 4.987272 USDC')
+  }
+  // A subsequent publication uses the original URL and active account.
+  await page.context().route(origin + '/data/*.json', r => r.fulfill({
+    contentType: 'application/json', body: fs.readFileSync(path.join(staged, new URL(r.request().url()).pathname)),
+  }))
+  await page.locator('#lp-refresh').click()
+  await panel.waitFor()
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 900 })
+    const text = await panel.innerText()
+    for (const s of ['98765 USDC', '#1 直持', '#2 质押', '池价 1 USDC/AAA', '区间内', '区块 777', '15:00:58', '12:00:01', '不计入现值与收益']) assert.ok(text.includes(s), s + text)
+    assert.doesNotMatch(text, /快照已过期/)
+    assert.ok(await panel.evaluate(e => e.scrollWidth <= e.clientWidth + 1))
+    assert.equal(await page.locator('#k-pnl').innerText(), '+$4.99')
+    assert.equal(await page.locator('#k-invested').innerText(), '现值 $3,698，投入 $3,693')
+    assert.match(await page.locator('#lp-asof.lp-neg').innerText(), /没更新/)
+  }
+  await page.locator('.lp-scope button').filter({ hasText: 'Beta' }).click()
+  assert.doesNotMatch(await panel.innerText(), /98765|质押/)
+  assert.match(await panel.innerText(), /321 USDC/)
+  await page.clock.setFixedTime(new Date(now() + 3600000))
+  await page.locator('#lp-refresh').click()
+  await panel.filter({ hasText: '快照已过期' }).waitFor()
+  for (const fault of ['absent', 'slot0', 'late', 'bad-tick', 'wrong-owner', 'reorg']) {
+    await assert.rejects(currentChain(chain, clientOf(chain, fault), wallets, new Map(), now))
+  }
+  const subset = await currentChain(chain, clientOf(chain, 'large'), wallets, new Map([['a', [{ pool_address: pool }]]]), now)
+  assert.ok(subset.portfolios[0].partial && subset.portfolios[0].positions[1].staked)
+  const before = fs.readdirSync(path.dirname(site))
+  for (const fault of ['stakedValues', 'balanceOf', 'silent']) {
+    await assert.rejects(stageCurrent({ ...args, fetchView: from(staged), clientOf: c => clientOf(c, fault) }))
+  }
+  assert.deepEqual(fs.readdirSync(path.dirname(site)), before)
+  assert.deepEqual(state(), original)
+})
