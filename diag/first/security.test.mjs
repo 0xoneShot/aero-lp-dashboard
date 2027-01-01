@@ -77,3 +77,16 @@ test('dormant template has one artifact path and no write settings',()=>{
   assert.equal(y.match(/secrets\./g)?.length,1)
   assert.match(y,/path: .*paired\/proof\.bin/)
 })
+test('both secret gates accept monotonic uptime seconds and reject stale or malformed values',()=>{
+  const y=fs.readFileSync('diag/first/once.yml.in','utf8')
+  const gates=y.match(/\[\[ "\$DEADLINE" [^\n]+\n +read -r tick _ <\/proc\/uptime\n +available=[^\n]+\n +\(\( available [^\n]+/g)
+  assert.equal(gates?.length,2)
+  for(const gate of gates){
+    for(const [tick,deadline,ok] of [['87.35','1287',true],['87.35','1207',true],['87.35','1206',false],
+        ['12345.56','13545',true],['87.35','9999999999',false],['87.35','01287',false],['87.35','bad',false]]){
+      const script=gate.replace('read -r tick _ </proc/uptime','tick=$TICK')
+      const r=spawnSync('bash',['-eu','-c',script],{env:{TICK:tick,DEADLINE:deadline}})
+      assert.equal(r.status===0,ok)
+    }
+  }
+})

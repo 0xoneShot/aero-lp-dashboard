@@ -163,7 +163,7 @@ jobs:
           DEADLINE: ${{ steps.ready.outputs.until }}
         run: |
           set -euo pipefail
-          [[ "$DEADLINE" =~ ^[0-9]{10}$ ]]
+          [[ "$DEADLINE" =~ ^[1-9][0-9]{3,9}$ ]]
           read -r tick _ </proc/uptime
           available=$((DEADLINE-${tick%%.*}-80))
           (( available >= 1040 && available <= 1120 ))
@@ -188,7 +188,7 @@ jobs:
           unset AERO_CONFIG NODE_OPTIONS NODE_DEBUG NODE_PATH
           [[ $(bash "$RUNNER_TEMP/swap-state") == clear ]]
           [[ -n "$binding" && "${RUNNER_DEBUG-}" != 1 && -f cache.enc && ! -L cache.enc ]]
-          [[ "$DEADLINE" =~ ^[0-9]{10}$ ]]
+          [[ "$DEADLINE" =~ ^[1-9][0-9]{3,9}$ ]]
           read -r tick _ </proc/uptime
           available=$((DEADLINE-${tick%%.*}-80))
           (( available >= 1040 && available <= 1120 ))
