@@ -45,6 +45,7 @@ export function bounded() {
       need(++sent <= 400 && left > 0)
       const id = sent
       const signal = AbortSignal.timeout(Math.min(recovered ? 10000 : 6000, left))
+      const timedOut = e => signal.aborted && e === signal.reason && e.name === 'TimeoutError'
       let r
       try {
         r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -52,11 +53,24 @@ export function bounded() {
           body: JSON.stringify({ jsonrpc: '2.0', id, method, params }) })
       } catch (e) {
         // Never route around an HTTP response, RPC error or explicit pause.
-        if (signal.aborted && e === signal.reason && e.name === 'TimeoutError') throw timeout
+        if (timedOut(e)) throw timeout
         throw e
       }
       need(r.status === 200 && !r.headers.has('retry-after'))
-      const a = await r.json()
+      // A complete refusal may arrive before a stalled chunked stream ends.
+      // Only retry an empty body or a known unfinished envelope, never a
+      // parsed result, an error, or malformed JSON at EOF.
+      const chunks = []
+      try {
+        for await (const chunk of r.body) chunks.push(chunk)
+      } catch (e) {
+        if (timedOut(e)) {
+          const prefix = Buffer.concat(chunks).toString('utf8').trim()
+          if (`{"jsonrpc":"2.0","id":${id},"result":`.startsWith(prefix)) throw timeout
+        }
+        throw e
+      }
+      const a = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))
       need(!signal.aborted && performance.now() < deadline &&
         a?.id === id && a.jsonrpc === '2.0' && !a.error && a.result != null)
       if (method === 'eth_chainId') {

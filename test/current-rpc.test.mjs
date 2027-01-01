@@ -87,3 +87,56 @@ test('deadline and 400 sends include recovery, revalidation and all clients', as
   await assert.rejects(late.request(head))
   assert.equal(f.calls.length,401)
 })
+
+test('native fetch: late body, completed refusal, bad JSON and second timeout', async t => {
+  const { createServer } = await import('node:http')
+  const { once } = await import('node:events')
+  const native = globalThis.fetch, timer = AbortSignal.timeout
+  const calls = []
+  let mode
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const {id, method} = JSON.parse(body)
+    const answer = JSON.stringify({jsonrpc:'2.0',id,result:method==='eth_chainId'?'0x1':block})
+    const refusal = JSON.stringify({jsonrpc:'2.0',id,error:{code:429}})
+    if (req.url === '/backup' && mode !== 'twice') return res.end(answer)
+    if (mode === 'pause') res.setHeader('Retry-After','30')
+    res.writeHead(mode === 'limited' ? 429 : 200)
+    res.flushHeaders()
+    if (mode === 'rpc') return res.end(refusal)
+    if (mode === 'broken') return res.end('{xyz}')
+    if (mode === 'cut') return res.end('{"jsonrpc":')
+    if (mode === 'disconnect') return setTimeout(()=>res.destroy(),20)
+    // Stalled chunked response, including a complete RPC error without EOF.
+    if (mode === 'refused') res.write(refusal)
+    if (mode === 'partial') res.write('{"jsonrpc":')
+  })
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  t.after(()=>{ server.closeAllConnections(); server.close() })
+  t.mock.method(AbortSignal,'timeout',ms=>timer(mode==='late'?ms:250))
+  t.mock.method(globalThis,'fetch',async (url, opts)=>{
+    calls.push(url)
+    const r=await native('http://127.0.0.1:'+server.address().port+(url===primary?'/primary':'/backup'),opts)
+    assert.equal(opts.signal.aborted,false)
+    return r
+  })
+  for (mode of ['late','partial','twice','rpc','refused','limited','pause','broken','cut','disconnect']) {
+    calls.length=0
+    const read=bounded()(chain).request(head)
+    if (mode==='late' || mode==='partial') assert.deepEqual(await read,block)
+    else await assert.rejects(read)
+    assert.deepEqual(calls,['late','partial','twice'].includes(mode)?[primary,backup,backup].slice(0,mode==='twice'?2:3):[primary],mode)
+  }
+})
+
+test('unrelated body abort is terminal', async t => {
+  let n=0
+  t.mock.method(globalThis,'fetch',async ()=>{
+    n++
+    return new Response(new ReadableStream({start(c){c.error(new DOMException('other','AbortError'))}}))
+  })
+  await assert.rejects(bounded()(chain).request(head))
+  assert.equal(n,1)
+})
