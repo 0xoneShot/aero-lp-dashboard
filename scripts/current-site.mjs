@@ -27,7 +27,10 @@ async function existing(fetchView, file, addresses) {
     const prior = await decryptView(addresses, JSON.stringify(snapshot))
     need(prior.history === history && Array.isArray(prior.current))
     need(prior.revision === undefined || prior.revision === 2)
-    revision = prior.revision ?? 1
+    // Keep revision 2 readable by older clients. Internally distinguish
+    // batches with a cursor from those published before pool discovery.
+    need(prior.walk === undefined || (prior.walk === 1 && prior.revision === 2))
+    revision = prior.walk === 1 ? 3 : prior.revision ?? 1
     view.current = prior.current
   }
   return { view, v, iv, ct, history, revision }
@@ -101,7 +104,7 @@ export async function stageCurrent({ work, fetchView, jobPublic, wallets, otherV
   for (const c of chains) {
     const proof = proofs.get(c.key)
     const previous = proof && [...proof.portfolios.values()]
-    const next = await currentChain(c, clientOf(c), accounts, hints, now, previous)
+    const next = await currentChain(c, clientOf(c), accounts, hints, now, previous, { proof, revision })
     if (proof && next.number === proof.number) {
       need(next.hash === proof.hash && next.at === proof.at)
       for (const p of previous) need(JSON.stringify(next.portfolios.find(x => x.scope === p.scope)) === JSON.stringify(p))
@@ -117,7 +120,7 @@ export async function stageCurrent({ work, fetchView, jobPublic, wallets, otherV
     }
     need(readings.every(r => r.at > cutoff))
     view.current = readings.map(r => ({ ...r, portfolios: set.map(w => r.portfolios.find(p => p.scope === w.key)) }))
-    const snapshot = JSON.parse((await encryptView(addresses, { revision: 2, history, current: view.current })).body)
+    const snapshot = JSON.parse((await encryptView(addresses, { revision: 2, walk: 1, history, current: view.current })).body)
     updates.set(file, JSON.stringify({ v, iv, ct, snapshot }))
   }
   // Return a fresh local staging directory only after every view succeeds.

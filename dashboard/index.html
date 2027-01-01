@@ -2435,7 +2435,14 @@
         if (p.partial) {
           const { limited = [], unsupported: unknown = [] } = p.coverage ?? {};
           if (!limited.length && !unknown.length) snapEl(item, 'p', 'snap-part', '旧快照未记录具体原因，不能确认全部仓位。');
-          for (const f of limited) snapEl(item, 'p', 'snap-part', f.manager + ' 质押已查 ' + f.checked + ' 个已知池，共 ' + f.total + ' 个池。');
+          for (const f of limited) {
+            const note = f.cursor
+              ? ' 本轮核验 ' + f.checked + ' / ' + f.total + ' 个池。' +
+                (f.cursor.skipped ? '抽查池的质押合约无法确认。' : '本轮抽查第 ' + (f.cursor.index + 1) + ' 个池。') +
+                '其余池的质押情况未知。'
+              : ' 已查 ' + f.checked + ' 个已知池，共 ' + f.total + ' 个池。';
+            snapEl(item, 'p', 'snap-part', f.manager + ' 质押' + note);
+          }
           unsupported += unknown.length;
           for (const lp of unknown) snapEl(item, 'p', 'snap-part',
             lp.manager + ' #' + lp.id + (lp.staked ? ' 质押' : ' 直持') + ' · ' +
