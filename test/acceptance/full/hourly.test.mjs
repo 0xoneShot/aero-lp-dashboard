@@ -445,12 +445,16 @@ test('joint quick: authenticated pending generation, four chains, two wallets, r
 // Use the same synthetic epoch as chain.mjs, independently of host time.
 if(script==='cache-crypt.mjs')Date.now=()=>1798862501000+(process.env.ISSUE==='expired'?86400000:0)
 if(script==='cache-crypt.mjs')globalThis.fetch=async(url)=>{
-  if(!url.startsWith('https://api.github.com/repos/example/synthetic/actions/workflows/refresh.yml/')) process.exit(99)
+  const skipped=process.env.ISSUE==='cancelled'
   fs.appendFileSync('api','1')
+  if(skipped&&url==='https://api.github.com/repos/example/synthetic/actions/runs/102/jobs?filter=all&per_page=100')
+    return Response.json({total_count:0,jobs:[]})
+  if(!url.startsWith('https://api.github.com/repos/example/synthetic/actions/workflows/refresh.yml/')) process.exit(99)
   if(process.env.ISSUE==='metadata')throw Error('private')
   return Response.json({workflow_runs:Array.from({length:${run-latest+1}},(_,i)=>${run}-i).map((id,i)=>({
-    id,run_number:id,head_branch:'main',run_attempt:1,display_title:id===${latest}?'Refresh and publish':'Quick refresh',
-    status:i?'completed':'in_progress',conclusion:i?'failure':null,
+    id,run_number:id,head_branch:'main',run_attempt:1,workflow_id:5,head_sha:'a'.repeat(40),
+    display_title:id===${latest}||(skipped&&id===102)?'Refresh and publish':'Quick refresh',
+    status:i?'completed':'in_progress',conclusion:skipped&&id===102?'cancelled':i?'failure':null,
   }))})
 }
 `)
@@ -460,7 +464,7 @@ if(script==='cache-crypt.mjs')globalThis.fetch=async(url)=>{
       AERO_MATCHED_REQUESTS:'requests-'+(issue==='mixed'?latest-1:latest)+'-1'}
     const refused=['metadata','stale','corrupt','mixed','resealed'].includes(issue)
     w.run('node scripts/cache-crypt.mjs open',env,refused)
-    assert.equal(fs.existsSync(w.f('api'))?w.read('api').length:0,issue==='stale'||issue==='corrupt'?0:1)
+    assert.equal(fs.existsSync(w.f('api'))?w.read('api').length:0,issue==='stale'||issue==='corrupt'?0:issue==='cancelled'?2:1)
     if(refused)assert.deepEqual(w.tree('data/cache'),{})
     w.runId=String(run)
     return w
@@ -490,6 +494,14 @@ if(script==='cache-crypt.mjs')globalThis.fetch=async(url)=>{
   fs.cpSync(old,isolated.f('prior'),{recursive:true})
   current(isolated,100000)
   assert.deepEqual(isolated.read('cache.enc'),unreadable)
+  // Independent branch of the replay. Missing an admission is not a
+  // reason to drop a verified view or to write back a quick-only result.
+  const afterCancellation=open(pending,req,101,'cancelled',103)
+  assert.equal(afterCancellation.read('result').toString(),'current_only=1\n')
+  fs.cpSync(old,afterCancellation.f('prior'),{recursive:true})
+  current(afterCancellation,100000)
+  assert.deepEqual(afterCancellation.read('cache.enc'),pending)
+  assert.deepEqual(afterCancellation.read('requests.enc'),req)
   let previous=old
   for(const height of [100000,100001,100002]){
     const w=open(pending,req,101,'',102+height-100000)
@@ -548,4 +560,99 @@ if(script==='cache-crypt.mjs')globalThis.fetch=async(url)=>{
     assert.equal(view.summary.find(r=>r.scope===(xs.length===2?'total':xs[0]===a?'a':'b')).pnl_usd,
       xs.length===1&&xs[0]===b?0:119)
   }
+})
+
+// A queued full refresh can be displaced by a scheduled run while a push
+// still owns the lock. A subsequent failure at open cannot seal either file.
+test('cancelled before admission: resume the bound prefix after a UI push, never skip a possible writer',t=>{
+  const input=reopen(t,source(t,normal).initial)
+  const before=priorReports(input)
+  const seed=sealed(input)
+  const first=runner(t,seed,101)
+  priorReports(first)
+  hourly(first,true,{GITHUB_SHA:'a'.repeat(40)})
+  const pending=first.seal(false)
+  const proof=first.read('data/cache/.pending')
+  const full='Refresh and publish', quick='Quick refresh'
+  function gap(mode,blocked=false){
+    const w=workspace(t,normal)
+    fs.writeFileSync(w.f('cache.enc'),pending)
+    const id=mode==='cancelled'?103:105
+    const runs=Array.from({length:id-100},(_,i)=>({
+      id:id-i,run_number:id-i,head_branch:'main',run_attempt:1,workflow_id:5,
+      head_sha:(i?'a':'b').repeat(40),display_title:id-i===104?quick:full,
+      status:i?'completed':'in_progress',conclusion:i?(id-i===102?'cancelled':'failure'):null,
+    }))
+    const step=(number,name,conclusion='skipped')=>({number,name,status:'completed',conclusion})
+    const job={run_id:103,run_attempt:1,head_sha:'a'.repeat(40),name:'refresh',status:'completed',conclusion:'failure',
+      steps:[step(9,'Run node scripts/cache-crypt.mjs open','failure'),
+        step(12,'Run node scripts/cache-crypt.mjs seal-requests'),step(13,'Run actions/cache/save@v4'),
+        step(14,'Run npm run update > "$RUNNER_TEMP/update.log" 2>&1'),
+        step(19,'Run node scripts/cache-crypt.mjs seal'),step(20,'Run actions/cache/save@v4')]}
+    if(mode==='wrote')job.steps.at(-1).conclusion='success'
+    if(mode==='started')job.steps[0].conclusion='success'
+    if(mode==='missing')job.steps.pop()
+    if(mode==='swapped')job.run_id=102
+    if(mode==='attempt')runs.find(r=>r.id===102).run_attempt=2
+    if(mode==='gap')runs.splice(1,1)
+    if(mode==='other')runs.find(r=>r.id===102).workflow_id++
+    if(mode==='success')runs.find(r=>r.id===103).conclusion='success'
+    fs.appendFileSync(w.f(dir+'transport.mjs'),`
+if(script==='cache-crypt.mjs')globalThis.fetch=async(url,opts)=>{
+  fs.appendFileSync('reads','1')
+  const base='https://api.github.com/repos/example/synthetic/actions/'
+  if(opts.redirect!=='error'||opts.headers.authorization!=='Bearer synthetic')process.exit(94)
+  if(url===base+'workflows/refresh.yml/runs?branch=main&per_page=100')return Response.json({workflow_runs:${JSON.stringify(runs)}})
+  if(url===base+'runs/102/jobs?filter=all&per_page=100'){
+    if('${mode}'==='unavailable')return new Response(null,{status:403})
+    if('${mode}'==='admitted')return Response.json({total_count:1,jobs:[{}]})
+    if('${mode}'==='incomplete')return Response.json({total_count:1,jobs:[]})
+    return Response.json({total_count:0,jobs:[]})
+  }
+  if(url===base+'runs/103/jobs?filter=all&per_page=100')return Response.json({total_count:1,jobs:[${JSON.stringify(job)}]})
+  process.exit(95)
+}
+`)
+    const env={AERO_HOURLY_HISTORY:'1',GITHUB_RUN_ID:String(id),GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:'b'.repeat(40),
+      GITHUB_REPOSITORY:'example/synthetic',GH_TOKEN:'synthetic',AERO_MATCHED_SCAN:'scan-cache-101-1',
+      GITHUB_RUN_NUMBER:String(id),FULL:'true'}
+    const r=w.run('node scripts/cache-crypt.mjs open',env,blocked)
+    assert.deepEqual(w.read('cache.enc'),pending)
+    assert.ok(!fs.existsSync(w.f('charged')))
+    if(blocked){
+      assert.match(r.stderr,/Cannot verify the previous hourly checkpoint/)
+      assert.deepEqual(w.tree('data/cache'),{})
+    }else{
+      assert.equal(w.read('reads').length,id===103?2:3)
+      assert.deepEqual(w.read('data/cache/history-proof.json'),proof)
+      assert.deepEqual(stable(w),before.cache)
+    }
+    return w
+  }
+  gap('cancelled')
+  for(const mode of ['wrote','started','missing','swapped','attempt','gap','other','success','unavailable','admitted','incomplete'])gap(mode,true)
+  const advance=w=>{
+    const path=w.f('test/acceptance/chain.mjs')
+    fs.writeFileSync(path,fs.readFileSync(path,'utf8').replace('eth: 4599','eth: 4600').replace('cutoff + 37','cutoff + 42'))
+  }
+  const next=gap('failed-open')
+  advance(next)
+  hourly(next,false,{GITHUB_SHA:'b'.repeat(40)})
+  const pages=[first,next].flatMap(w=>fs.existsSync(w.f('safe-pages.json'))?JSON.parse(w.read('safe-pages.json')):[]).filter(p=>!p[4])
+  const cursors=new Map()
+  for(const [kind,from,to,ids] of pages)for(const id of ids){
+    const k=kind+id
+    assert.equal(from,cursors.get(k)??56036527-21500+140*(id-1))
+    cursors.set(k,to+1)
+  }
+  assert.equal(cursors.size,34)
+  assert.ok([...cursors.values()].every(n=>n===56036528))
+  const ref=reopen(t,seed)
+  advance(ref)
+  const file=ref.f('lib/collect-history.mjs')
+  fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace('let left = 256','let left = Infinity'))
+  ref.run('npm run update',{PHASE:'safe',REFERENCE:'1'})
+  assert.equal(Object.keys(next.tree('out')).length,7)
+  assert.deepEqual(next.tree('out'),ref.tree('out'))
+  t.diagnostic(pages.length+' consecutive pages across 34 streams, seven identical reports')
 })
