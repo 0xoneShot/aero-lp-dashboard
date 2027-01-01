@@ -357,15 +357,23 @@
       const scopeIndex = dash.scopes().findIndex(({ key }) => key === dash.params().scope)
       return { aeroAddressEdit: true, scopeIndex }
     }
-    function closeEdit() {
-      if (!edit) return
-      const goBack = history.state?.aeroAddressEdit === true
-      finishEdit()
-      if (goBack) {
+    // The two editors share one Back entry. Never store the draft in it.
+    function beginAddressEntry() {
+      const state = editHistoryState()
+      if (history.state?.aeroAddressEdit === true) history.replaceState(state, '')
+      else history.pushState(state, '')
+    }
+    function leaveAddressEntry() {
+      if (history.state?.aeroAddressEdit === true) {
         // Forward may show this entry again. Keep the current scope for a later reload.
         history.replaceState(editHistoryState(), '')
         history.back()
       }
+    }
+    function closeEdit() {
+      if (!edit) return
+      finishEdit()
+      leaveAddressEntry()
     }
     function finishEdit() {
       edit = null
@@ -379,7 +387,10 @@
       root.hidden = false
       switchButton.focus()
     }
-    addEventListener('popstate', () => { if (edit) finishEdit() })
+    addEventListener('popstate', () => {
+      if (edit) finishEdit()
+      else if (!panel.hidden) hideAdd()
+    })
     backButton.addEventListener('click', closeEdit)
     gate.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && edit) { event.preventDefault(); closeEdit() }
@@ -586,11 +597,23 @@
 
     // ---- 加地址 ----
     const panel = $('site-add'), addOpen = $('site-add-open'), addAddr = $('site-add-addr'), addName = $('site-add-name'), addGo = $('site-add-go'), addMsg = $('site-add-msg'), addList = $('site-add-list')
-    function openPanel(on) {
-      panel.hidden = !on
-      addOpen.setAttribute('aria-expanded', String(on))
-      if (on) { addMsg.textContent = ''; renderList(); addAddr.focus() }
+    function hideAdd() {
+      panel.hidden = true
+      addOpen.setAttribute('aria-expanded', 'false')
+      addAddr.value = ''; addName.value = ''
+      addOpen.focus()
     }
+    function openPanel(on) {
+      if (on === !panel.hidden) return
+      if (!on) { hideAdd(); leaveAddressEntry(); return }
+      beginAddressEntry()
+      panel.hidden = false
+      addOpen.setAttribute('aria-expanded', 'true')
+      addMsg.textContent = ''; renderList(); addAddr.focus()
+    }
+    panel.addEventListener('keydown', event => {
+      if (event.key === 'Escape') { event.preventDefault(); openPanel(false) }
+    })
     addOpen.addEventListener('click', () => openPanel(panel.hidden))
     $('site-add-cancel').addEventListener('click', () => openPanel(false))
     // A wallet of these whose own data file exists: its inbox carries the request.
@@ -767,9 +790,8 @@
       if (!dash.current() || edit) return
       // A marker without the draft lets Back dismiss the editor. Forward/reload
       // only restores the dashboard, since drafts are kept in memory.
-      const state = editHistoryState()
-      if (history.state?.aeroAddressEdit === true) history.replaceState(state, '')
-      else history.pushState(state, '')
+      if (!panel.hidden) hideAdd()
+      beginAddressEntry()
       edit = {}
       dash.setAddressEditing(true)
       input.value = ''

@@ -197,6 +197,8 @@
   .snap-row h2, .snap-row h3 { font-size: 16px; font-weight: 600; }
   .snap-note, .snap-more, .snap-meta { font-size: 12px; color: var(--color-fg-muted); }
   .snap-note.lp-neg { color: var(--color-bad); }
+  .snap-overview { display: grid; gap: 4px; }
+  .snap-clock { font-size: 13px; color: var(--color-fg-muted); }
   .snap-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .snap-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr)); }
   .snap-grid:empty { display: none; }
@@ -246,7 +248,7 @@
 
   <div class="lp-pair">
     <section class="lp-card" id="range">
-      <div class="lp-card-head"><h2>仓位</h2><span class="lp-card-eth" id="range-eth"></span></div>
+      <div class="lp-card-head"><h2 id="range-title">仓位</h2><span class="lp-card-eth" id="range-eth"></span></div>
       <p class="lp-state" id="range-state">—</p>
       <div class="lp-ranges" id="range-rows"></div>
       <div class="lp-decide" id="decide"></div>
@@ -1040,7 +1042,11 @@
   /* dualexit:end */
 
   // ---------- 仓位: where the price sits in each range ----------
+  const historicalOnly = () => !!dash.data('current').data?.length;
+  const noLpAtCutoff = '截至核算时点，没有 LP 仓位';
   function drawRange(s) {
+    const historical = historicalOnly();
+    setText($('range-title'), historical ? '核算时的仓位' : '仓位');
     const state = $('range-state'), list = $('range-rows');
     list.replaceChildren();
     const showBtcPx = s && s.btc_usd > 0 && (s.btc_units_now >= 0.0005 || s.curve?.positions?.some((p) => p.quote && isBtcSym(p.quote.symbol)));
@@ -1048,7 +1054,7 @@
     if (!s) { setText(state, '—'); state.hidden = false; $('range-outside').hidden = true; return; }
     // One row for the positions of one wallet with the same range; the state line is about those rows.
     const ps = mergeRanges(s.curve?.positions ?? []), said = rangeSaid(s);
-    setText(state, said);
+    setText(state, !historical ? said : s.range_state === 'none' ? noLpAtCutoff + '。' : said.replace('现在', '当时'));
     state.hidden = !said;
     const outside = $('range-outside'), outText = outsideText(s);
     setText(outside, outText);
@@ -1073,7 +1079,7 @@
     for (const p of items) {
       if (typeof p === 'string') {
         const row = el('div', 'lp-range lp-range-none'), mine = rows.find((r) => r.scope !== 'total' && r.scope_label === p);
-        row.append(el('div', 'lp-range-head', `${p} · 没有仓位${emptied(mine) ? '，钱已全部转出' : ''}`));
+        row.append(el('div', 'lp-range-head', `${p} · ${historical ? '核算时没有 LP 仓位' : '没有仓位'}${emptied(mine) ? '，钱已全部转出' : ''}`));
         list.appendChild(row);
         continue;
       }
@@ -1284,7 +1290,7 @@
     const info = btcSummaryAt(s, withdraw), { e, b: btcAmt, u, btcUsd, d } = info;
     const h = el('div', 'lp-exit-head', head[0]);
     if (d.dual) {
-      if (head[1] && head[1] === '现在没有仓位') h.append(' · ', el('span', null, head[1]));
+      if (!s.curve.positions?.length && head[1]) h.append(' · ', el('span', null, head[1]));
       const price = el('div', 'lp-exit-price');
       let hint = '—';
       if (!d.cost) {
@@ -1343,7 +1349,7 @@
       rows.textContent = '—'; setText(hint, ''); return;
     }
     const now = s.eth_usd;
-    const out = !ps.length ? exitBlock(['全拿利息目标', '现在没有仓位'], '', s, [0, 0], ['现价', now])
+    const out = !ps.length ? exitBlock(['全拿利息目标', historicalOnly() ? noLpAtCutoff : '现在没有仓位'], '', s, [0, 0], ['现价', now])
       : exitBlock(['全拿利息目标', exitBelow(s)], '', s, poolOut(ps, (p) => p.pool ?? now), ['现价', now]);
     setText($('exit-title'), out.dual ? '撤出后的 ETH / BTC 成本价' : '撤出后的 ETH 成本价');
     rows.append(out.node);
@@ -2344,14 +2350,14 @@
     parent.append(el);
     return el;
   }
-  function drawPosition(grid, row, owner, lp, stale, at) {
+  function drawPosition(grid, row, owner, lp, warning, at) {
     const q = poolQuote(lp);
-    const card = snapEl(grid, 'article', 'lp-card snap-position' + (stale ? ' old' : lp.inRange ? '' : ' out'));
+    const card = snapEl(grid, 'article', 'lp-card snap-position' + (warning ? ' old' : lp.inRange ? '' : ' out'));
     const head = snapEl(card, 'div', 'snap-row');
     snapEl(head, 'h3', '', q ? q.base + ' / ' + q.quote : lp.units);
     const state = lp.inRange ? '区间内' : '区间外';
-    snapEl(head, 'span', 'snap-state', stale ? '已过期 · 当时' + state : state);
-    snapEl(card, 'div', 'snap-meta', [owner, row.label, stale ? at : at.slice(-8), lp.staked ? '质押' : '直持'].join(' · '));
+    snapEl(head, 'span', 'snap-state', warning === '快照已过期' ? '已过期 · 当时' + state : warning || state);
+    snapEl(card, 'div', 'snap-meta', [owner, row.label, warning ? at : at.slice(-8), lp.staked ? '质押' : '直持'].join(' · '));
     if (q) {
       const price = snapEl(card, 'div', 'snap-price', concise(q.spot));
       snapEl(price, 'small', 'lp-muted', ' ' + q.quote + ' / ' + q.base + ' · 池价');
@@ -2376,18 +2382,25 @@
   function drawSnapshot(s) {
     const panel = $('lp-current'), rows = dash.data('current').data;
     const now = Date.now();
-    const expired = at => !Number.isFinite(at) || at > now || now - at > 15 * 60000;
-    const mark = rows?.length && s ? JSON.stringify([s.scope, s.as_of, scopeList(), rows, rows.map(r => expired(r.at))]) : '';
+    const validTime = at => Number.isSafeInteger(at) && at > 0 && at < 8640000000000000 - 8 * 3600e3;
+    const timeWarning = at => !validTime(at) || at > now ? '时间异常' : now - at > 15 * 60000 ? '快照已过期' : '';
+    const lateHistory = !!staleHours(s);
+    const mark = rows?.length && s ? JSON.stringify([s.scope, s.as_of, lateHistory, dataFailed, scopeList(), rows, rows.map(r => timeWarning(r.at))]) : '';
     if (lastSnapshot === mark) return;
     lastSnapshot = mark;
     panel.replaceChildren();
     panel.hidden = !mark;
     if (!mark) return;
     const stamp = ms => new Date(ms + 8 * 3600e3).toISOString().slice(5, 19).replace('-', '/').replace('T', ' ');
-    const title = snapEl(panel, 'div', 'snap-row');
+    const overview = snapEl(panel, 'div', 'snap-overview');
+    const title = snapEl(overview, 'div', 'snap-row');
     const heading = snapEl(title, 'div', 'snap-heading');
-    snapEl(heading, 'h2', '', '当前仓位');
-    snapEl(title, 'span', 'snap-note', '各链独立更新 · UTC+8');
+    if (lateHistory) snapEl(title, 'span', 'snap-part', '历史收益暂未更新');
+    // Only the selected wallets' actual chain times count, never the page load time.
+    const expected = s.scope === 'total' ? walletKeys() : [s.scope];
+    const times = [], old = [], abnormal = [];
+    const missing = Object.entries({base:'Base', eth:'以太坊', op:'OP', arc:'Arc'})
+      .filter(([key]) => !rows.some(r => r.chain === key)).map(([, label]) => label);
     const grid = snapEl(panel, 'div', 'snap-grid');
     const balances = snapEl(panel, 'div', 'snap-row');
     snapEl(balances, 'h2', '', '链上余额');
@@ -2395,16 +2408,23 @@
     const chains = snapEl(panel, 'div', 'snap-chains');
     let partial = false;
     for (const row of rows) {
-      const stale = expired(row.at);
-      const selected = row.portfolios.filter(p => s.scope === 'total' || s.scope === p.scope);
-      const limited = !selected.length || selected.some(p => p.partial);
+      const warning = timeWarning(row.at);
+      const selected = row.portfolios.filter(p => expected.includes(p.scope));
+      const incomplete = expected.some(key => !selected.some(p => p.scope === key));
+      if (incomplete) missing.push(row.label);
+      if (selected.length) {
+        if (warning === '时间异常') abnormal.push(row.label);
+        else if (warning) old.push(row.label);
+        else times.push(row.at);
+      }
+      const limited = incomplete || selected.some(p => p.partial);
       partial ||= limited;
       const item = snapEl(chains, 'details');
       const summary = snapEl(item, 'summary', 'snap-row');
       snapEl(summary, 'b', '', row.label);
       if (limited) snapEl(summary, 'span', 'snap-part', '部分覆盖');
-      const at = Number.isFinite(row.at) ? stamp(row.at) : '时间未知';
-      snapEl(summary, 'span', stale ? 'snap-note lp-neg' : 'snap-note', (stale ? '快照已过期 · ' : '') + at);
+      const at = validTime(row.at) ? stamp(row.at) : '时间未知';
+      snapEl(summary, 'span', warning ? 'snap-note lp-neg' : 'snap-note', warning ? warning + ' · ' + at : at);
       snapEl(item, 'p', 'lp-muted', '区块 ' + row.number);
       if (!selected.length) snapEl(item, 'p', '', '此账户数据暂不可用');
       for (const p of selected) {
@@ -2412,10 +2432,25 @@
         const line = snapEl(item, 'p');
         snapEl(line, 'strong', '', label + (p.partial ? '（部分）' : ''));
         snapEl(line, 'span', '', ' · ' + (p.balances.join(' · ') || '暂无可列余额'));
-        for (const lp of p.positions) drawPosition(grid, row, label, lp, stale, at);
+        for (const lp of p.positions) drawPosition(grid, row, label, lp, warning, at);
       }
     }
+    const allOld = !times.length && old.length && !abnormal.length && !missing.length;
+    snapEl(heading, 'h2', allOld ? 'lp-neg' : '', times.length ? '当前仓位' : allOld ? '持仓快照已过期' : '持仓时间待确认');
     if (partial) snapEl(heading, 'span', 'snap-part', '部分覆盖');
+    if (allOld) times.push(...rows.map(row => row.at));
+    if (times.length) {
+      const start = stamp(Math.min(...times)), end = stamp(Math.max(...times));
+      const span = start === end ? start : start + ' – ' + end.slice(start.slice(0,5) === end.slice(0,5) ? 6 : 0);
+      snapEl(overview, 'p', 'snap-clock', (allOld ? '上次' : old.length || abnormal.length || missing.length ? '可用链' : '各链') + '快照 ' + span + ' UTC+8');
+    }
+    const warnings = [
+      allOld ? '所有链的快照都已超过 15 分钟' : old.length && old.join('、') + ' 快照已过期',
+      abnormal.length && abnormal.join('、') + ' 时间异常',
+      missing.length && missing.join('、') + ' 缺少快照',
+      dataFailed && '本次读取失败，保留上次快照',
+    ].filter(Boolean);
+    if (warnings.length) snapEl(overview, 'p', 'snap-note lp-neg', warnings.join(' · '));
     if (!grid.childElementCount) snapEl(grid, 'p', 'lp-muted', '快照中暂无可列的活跃仓位');
     snapEl(panel, 'p', 'snap-note', (partial ? '部分链可能遗漏质押仓位或未配置的币种。' : '') + '未列出不代表为零，不含待领款或在途资金。');
     const history = snapEl(panel, 'div', 'snap-history snap-row');
@@ -2433,7 +2468,7 @@
     const asof = $('lp-asof');
     asof.className = hours ? 'lp-neg' : '';
     const cutoff = separate && s ? new Date(s.as_of).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '';
-    setText(asof, !s ? '—' : separate ? '核算截至 ' + cutoff + ' UTC+8' + (hours ? '，已 ' + hours + ' 小时没更新' : '')
+    setText(asof, !s ? '—' : separate ? '历史收益核算截至 ' + cutoff + ' UTC+8' + (hours ? '，已 ' + hours + ' 小时没更新' : '')
       : hours ? `数据停在 ${mdHm(s.as_of_cst)}，已 ${hours} 小时没更新，先别按它做决定。` : `数据截至 ${mdHm(s.as_of_cst)}`);
     const time = s?.live_at ? new Date(s.live_at).toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : null;
     const failed = separate || !s || hours ? '' : time ? (liveFailed ? '（最新一次没取到）' : live?.partial ? '（有的池子没取到）' : '') : liveFailed ? '实时价格暂时取不到' : '';
