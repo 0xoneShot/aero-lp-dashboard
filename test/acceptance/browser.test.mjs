@@ -1264,3 +1264,153 @@ test('portfolio journey: find exposure, wallet balances and dated earnings on th
   await fits()
   assert.deepEqual(errors,[])
 })
+
+test('snapshot continuity: automatic refresh, overlapping replies and wallet isolation', {timeout:120000}, async t=>{
+  const {encryptView,decryptView}=await import('../../lib/views.mjs')
+  const {createHash}=await import('node:crypto')
+  const dir=replay(t,'late').build(), origin=await serve(t,dir)
+  const group=[a,b], other=['0x'+'c'.repeat(40),'0x'+'d'.repeat(40)]
+  const file='/data/'+(await deriveView(group)).name+'.json'
+  const legacy=fs.readFileSync(path.join(dir,file),'utf8')
+  const now=Date.parse('2027-01-03T09:30:00Z')
+  const make=async(n,addresses=group,body=legacy)=>{
+    const pos=(id,manager='Aero V3')=>({manager,id:String(id),staked:n%2===0,inRange:id===44,
+      units:'USDC/WETH',spot:id===44?3000:3500+n,low:2500,high:3300,amounts:'0 WETH / 201.123456789 USDC'})
+    const list=n===1?[pos(42),pos(43),pos(44)]:n===4?[pos(43),pos(44),pos(42,'Slipstream v1')]:[pos(43),pos(44),pos(42)]
+    const current=['base','eth','op','arc'].map((chain,i)=>({
+      chain,label:['Base','Ethereum','OP','Arc'][i],number:n,hash:'0x'+String(n).padStart(64,'0'),at:now-5000+n*500,
+      portfolios:['a','b'].map(scope=>({scope,balances:[n+' USDC'],partial:false,
+        positions:n===7?[]:n===6?(i===0 && scope==='a'?[pos(44)]:[]):
+          i===0 && scope==='a'?list:i===1 && scope==='b'?[pos(42)]:[]}))
+    }))
+    const history=createHash('sha256').update(body).digest('hex')
+    const snapshot=JSON.parse((await encryptView(addresses,{history,current,revision:2})).body)
+    return {...JSON.parse(body),snapshot}
+  }
+  const versions=await Promise.all([1,2,3,4,5,6,7].map(n=>make(n)))
+  const alt=await encryptView(other,await decryptView(group,legacy))
+  const altBody=await make(5,other,alt.body) // identical rendered rows and labels, different addresses
+  for(const width of [320,1280,390])for(const colorScheme of ['dark','light']){
+    await t.test(width+' '+colorScheme,async t=>{
+      const page=await localPage(t),at=s=>page.locator(s)
+      await page.setViewportSize({width,height:width===1280?900:844})
+      await page.emulateMedia({colorScheme})
+      const errors=[]
+      page.on('pageerror',e=>errors.push(e.message))
+      let version=1, reads=0, hold
+      await page.context().route('**/*',async r=>{
+        const u=new URL(r.request().url())
+        if(u.origin!==origin){errors.push('unexpected outbound request');return r.abort()}
+        if(u.pathname==='/data/'+alt.name+'.json')return r.fulfill({json:altBody})
+        if(u.pathname!==file)return r.continue()
+        reads++
+        const captured=version
+        if(hold){const gate=hold;hold=null;gate.started.resolve();await gate.release.promise}
+        return captured?r.fulfill({json:versions[captured-1]}):r.fulfill({status:503})
+      })
+      await page.clock.install({time:new Date(now)})
+      await page.goto(origin)
+      const enter=async list=>{
+        await at('#gate-input').fill(list.join('\n'))
+        await at('#gate-go').click()
+        await at('#lp-current').waitFor()
+      }
+      await enter(group)
+      const risk=at('#risk-only'),wallet=at('.snap-chains details').first()
+      const target=at('.snap-position').filter({hasText:'Alpha'}).filter({hasText:'Aero V3 #42'})
+      const key=async node=>{await node.focus();await page.keyboard.press('Enter')}
+      const act=async()=>{
+        if(await risk.getAttribute('aria-pressed')!=='true')await key(risk)
+        if(!await wallet.evaluate(el=>el.open))await key(wallet.locator('summary'))
+        if(!await target.locator('details').evaluate(el=>el.open))await key(target.locator('summary'))
+        else await target.locator('summary').focus()
+      }
+      const state=()=>page.evaluate(()=>[
+        document.querySelector('#risk-only')?.getAttribute('aria-pressed'),
+        document.querySelectorAll('.snap-position:not([hidden])').length,
+        document.querySelectorAll('.snap-more[open]').length,
+        document.querySelector('.snap-chains details').open,
+        document.activeElement.matches('.snap-more summary') && document.activeElement.closest('article').textContent.includes('Aero V3 #42')
+      ])
+      const expected=['true',3,1,true,true]
+      await act()
+      assert.deepEqual(await state(),expected)
+      version=2
+      await page.clock.fastForward(181000)
+      await page.waitForFunction(()=>dash.data('current').data[0].number===2)
+      const success=await state()
+      await act()
+      version=0
+      await page.clock.fastForward(181000)
+      await at('.snap-overview').filter({hasText:'读取失败'}).waitFor()
+      assert.deepEqual({success,failed:await state()},{success:expected,failed:expected})
+      assert.equal(reads,3)
+      assert.match(await target.innerText(),/区块 2/)
+      assert.deepEqual(await target.locator('summary').evaluate(e=>[document.activeElement===e,document.documentElement.scrollWidth<=innerWidth]),[true,true])
+      if(process.env.AERO_CAPTURE==='1'){
+        fs.mkdirSync('scratch',{recursive:true})
+        await page.screenshot({path:'scratch/continuity-'+width+'-'+colorScheme+'.png'})
+      }
+      // Keep changes the user made *during* a request. An obsolete reply cannot reset them.
+      version=2
+      const gate=hold={started:Promise.withResolvers(),release:Promise.withResolvers()}
+      const late=page.evaluate(()=>dash.refresh())
+      await gate.started.promise
+      await page.keyboard.press('Space')
+      assert.equal(await at('.snap-more[open]').count(),0)
+      await wallet.locator('summary').focus()
+      version=3
+      assert.equal(await page.evaluate(()=>dash.refresh()),true)
+      gate.release.resolve()
+      await late
+      assert.equal(await at('.snap-more[open]').count(),0)
+      assert.ok(await wallet.locator('summary').evaluate(el=>document.activeElement===el && el.parentElement.open))
+      assert.match(await wallet.innerText(),/3 USDC/)
+      await act()
+      version=4
+      assert.equal(await page.evaluate(()=>dash.refresh()),true)
+      assert.equal(await target.count(),0)
+      assert.equal(await at('.snap-more[open]').count(),0)
+      assert.ok(await risk.evaluate(el=>document.activeElement===el && el.getAttribute('aria-pressed')==='true'))
+      version=5
+      assert.equal(await page.evaluate(()=>dash.refresh()),true)
+      assert.equal(await target.count(),1)
+      assert.equal(await at('.snap-more[open]').count(),0)
+      await act()
+      const scope=label=>at('.lp-scope button').filter({hasText:label}).click()
+      await scope('Alpha')
+      assert.equal(await risk.getAttribute('aria-pressed'),'false')
+      assert.equal(await at('#lp-current details[open]').count(),0)
+      await scope('合计')
+      assert.equal(await at('#lp-current details[open]').count(),0)
+      await act()
+      await at('#site-switch').click()
+      await page.goBack()
+      await at('#lp-current').waitFor()
+      assert.equal(await risk.getAttribute('aria-pressed'),'true')
+      assert.equal(await target.locator('details[open]').count(),1)
+      await at('#site-switch').click()
+      await enter(other)
+      assert.deepEqual(await page.evaluate(()=>dash.current()),other)
+      assert.equal(await risk.getAttribute('aria-pressed'),'false')
+      assert.equal(await at('#lp-current details[open]').count(),0)
+      await at('#site-switch').click()
+      await enter(group)
+      await act()
+      version=6 // no remaining match, keep a visible way out of the filter
+      assert.ok(await page.evaluate(()=>dash.refresh()))
+      assert.ok(await risk.evaluate(el=>el===document.activeElement && el.innerText==='查看全部'))
+      assert.match(await at('.snap-overview').innerText(),/已核实的仓位均在区间内/)
+      assert.equal(await at('.snap-more[open]').count(),0)
+      await page.keyboard.press('Enter')
+      assert.equal(await at('.snap-position:visible').count(),1)
+      await key(at('.snap-more summary'))
+      version=7
+      assert.ok(await page.evaluate(()=>dash.refresh()))
+      assert.equal(await at('.snap-position').count(),0)
+      assert.ok(await at('.snap-heading h2').evaluate(el=>document.activeElement===el))
+      assert.equal(await at('#k-pnl').innerText(),'+$7.00')
+      assert.deepEqual(errors,[])
+    })
+  }
+})

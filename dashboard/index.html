@@ -211,7 +211,8 @@
   #lp-current summary::-webkit-details-marker { display: none; }
   #lp-current summary::after { content: ''; width: 6px; height: 6px; border: solid var(--color-fg-muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); margin: 0 3px 3px auto; }
   #lp-current details[open] > summary::after { transform: rotate(225deg); margin-block: 3px 0; }
-  #lp-current summary:focus-visible { outline: 2px solid var(--series-1); }
+  #lp-current :is(summary,button,h2) { scroll-margin-top: 58px; }
+  #lp-current :is(summary,h2):focus-visible { outline: 2px solid var(--series-1); }
   .snap-more { border-top: 1px solid var(--color-border-line); }
   .snap-more summary { color: var(--color-fg); font-size: 13px; }
   .snap-more summary span { flex: 1; }
@@ -2583,7 +2584,10 @@
     snapEl(more, 'p', '', lp.manager + ' #' + lp.id + ' · 区块 ' + row.number);
     snapEl(more, 'p', '', '原始数量 ' + lp.amounts);
     if (q) snapEl(more, 'p', '', '原始池价 ' + lp.spot + ' ' + lp.units + ' · 区间 ' + lp.low + ' – ' + lp.high);
+    return more;
   }
+  // Only the last rendered scope owns these controls. No UI state goes into
+  // the encrypted data, storage, or URLs. Capture at redraw, not request start.
   let lastSnapshot;
   function drawSnapshot(s) {
     const panel = $('lp-current'), rows = dash.data('current').data;
@@ -2592,11 +2596,29 @@
     const timeWarning = at => !validTime(at) || at > now ? '时间异常' : now - at > 15 * 60000 ? '快照已过期' : '';
     const lateHistory = !!staleHours(s);
     const mark = rows?.length && s ? JSON.stringify([s.scope, s.as_of, lateHistory, dataFailed, scopeList(), rows, rows.map(r => timeWarning(r.at))]) : '';
-    if (lastSnapshot === mark) return;
-    lastSnapshot = mark;
+    // reload() keeps the same list object. A new address submission
+    // replaces it, even when the rendered labels and scope keys match.
+    const group = dash.current?.();
+    const sameView = lastSnapshot && lastSnapshot.group === group && lastSnapshot.scope === s?.scope;
+    if (sameView && lastSnapshot.mark === mark) return;
+    const prior = sameView ? lastSnapshot.controls : null;
+    const active = document.activeElement;
+    const focused = prior && panel.contains(active);
+    const focusKey = focused && [...prior].find(([,node]) => node === active)?.[0];
+    const rect = focused && active.getBoundingClientRect();
+    const filtered = prior?.get('risk')?.getAttribute('aria-pressed') === 'true';
+    const controls = new Map();
+    lastSnapshot = mark ? {group, scope:s.scope, mark, controls} : null;
     panel.replaceChildren();
     panel.hidden = !mark;
-    if (!mark) return;
+    if (!mark) {
+      if (focused) navLinks[0].focus();
+      return;
+    }
+    function disclosure(key, details) {
+      const id = JSON.stringify(key);
+      controls.set(id, controls.has(id) ? null : details.querySelector('summary'));
+    }
     const stamp = ms => new Date(ms + 8 * 3600e3).toISOString().slice(5, 19).replace('-', '/').replace('T', ' ');
     const overview = snapEl(panel, 'div', 'snap-overview');
     const title = snapEl(overview, 'div', 'snap-row');
@@ -2604,6 +2626,7 @@
     const historyLink = snapEl(title, 'button', 'jump-history', lateHistory ? '历史收益暂未更新' : '查看历史收益');
     historyLink.type = 'button';
     historyLink.dataset.jump = 'history';
+    controls.set('history-link', historyLink);
     // Only the selected wallets' actual chain times count, never the page load time.
     const expected = s.scope === 'total' ? walletKeys() : [s.scope];
     const times = [], old = [], abnormal = [];
@@ -2630,6 +2653,7 @@
       partial ||= limited;
       const item = snapEl(chains, 'details');
       const summary = snapEl(item, 'summary', 'snap-row');
+      disclosure(['balance', row.chain], item);
       snapEl(summary, 'b', '', row.label);
       const tokens = [...new Set(selected.flatMap(p => p.balances.map(b => b.split(' ').at(-1))))];
       if (tokens.length) snapEl(summary, 'span', 'asset-list', tokens.slice(0,3).join(' · ') + (tokens.length > 3 ? ' …' : ''));
@@ -2661,15 +2685,21 @@
             lp.manager + ' #' + lp.id + (lp.staked ? ' 质押' : ' 直持') + ' · ' +
             lp.tokens.map(t => t ?? '未配置代币').join(' / ') + ' · 数量、池价及区间未知');
         }
-        for (const lp of p.positions) drawPosition(grid, row, label, lp, warning, at);
+        for (const lp of p.positions) {
+          const details = drawPosition(grid, row, label, lp, warning, at);
+          // A stake can move between direct and gauge custody. Its NFT
+          // remains the same, but a different owner or manager must not inherit it.
+          if (lp.manager && lp.id) disclosure(['position', row.chain, p.scope, lp.manager, lp.id], details);
+        }
       }
     }
     const allOld = !times.length && old.length && !abnormal.length && !missing.length;
-    snapEl(heading, 'h2', allOld ? 'lp-neg' : '', times.length ? '当前仓位' : allOld ? '持仓快照已过期' : '持仓时间待确认');
+    const statusTitle = snapEl(heading, 'h2', allOld ? 'lp-neg' : '', times.length ? '当前仓位' : allOld ? '持仓快照已过期' : '持仓时间待确认');
     if (partial || missing.length) {
       const coverage = snapEl(heading, 'button', 'snap-part', '部分覆盖');
       coverage.type = 'button';
       coverage.dataset.jump = 'balances';
+      controls.set('coverage', coverage);
       coverage.setAttribute('aria-label','部分覆盖，查看钱包余额和覆盖说明');
     }
     if (allOld) {
@@ -2702,18 +2732,21 @@
       const stats = snapEl(overview, 'div', 'risk-summary');
       snapEl(stats, 'strong', '', allOld ? '当时列出 ' + cards.length + ' 笔 LP' :
         fresh.length ? '已核实 ' + fresh.length + ' 笔 LP' : '当前状态未知');
-      if (outside.length) {
+      if (outside.length || (filtered && fresh.length)) {
         const risk = snapEl(stats, 'button', 'risk-toggle');
+        controls.set('risk', risk);
         risk.type = 'button';
         risk.id = 'risk-only';
-        const explanation = snapEl(overview, 'p', 'snap-note', '区间外通常不赚交易手续费。点“查看全部”恢复完整列表。');
+        const explanation = snapEl(overview, 'p', 'snap-note', outside.length
+          ? '区间外通常不赚交易手续费。点“查看全部”恢复完整列表。'
+          : '已核实的仓位均在区间内。点“查看全部”恢复完整列表。');
         const filter = on => {
           explanation.hidden = !on;
           risk.setAttribute('aria-pressed', String(on));
           setText(risk, on ? '查看全部' : '区间外 ' + outside.length + ' 笔 ›');
           for (const card of cards) card.hidden = on && !outside.includes(card);
         };
-        filter(false);
+        filter(filtered);
         risk.addEventListener('click', () => filter(risk.getAttribute('aria-pressed') !== 'true'));
       } else if (fresh.length) snapEl(stats, 'span', 'lp-muted', '已核实的均在区间内');
     } else snapEl(grid, 'p', 'lp-card empty-state', partial || unsupported || missing.length
@@ -2725,6 +2758,20 @@
     history.id = 'history';
     snapEl(history, 'h2', '', '历史收益 · ' + labelOf(s.scope));
     snapEl(history, 'span', 'snap-note', '持仓快照不计入现值与收益');
+    controls.set('positions-heading', statusTitle);
+    controls.set('balances-heading', balances);
+    controls.set('history-heading', history);
+    if (!prior) return;
+    for (const [key, node] of controls) {
+      if (node?.tagName === 'SUMMARY' && prior.get(key)?.parentElement.open) node.parentElement.open = true;
+    }
+    if (focused) {
+      const next = controls.get(focusKey);
+      const target = next?.getClientRects().length ? next : controls.get('risk') ?? statusTitle;
+      if (target === history || target === balances || target === statusTitle) target.tabIndex = -1;
+      target.focus({preventScroll:true});
+      if (rect.bottom > 0 && rect.top < innerHeight) target.scrollIntoView({block:'nearest'});
+    }
   }
   setInterval(() => { if (dash.data('current').data?.length) drawHead(current()); }, 30000);
   function drawHead(s) {
