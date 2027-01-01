@@ -1,7 +1,4 @@
 <style>
-  /* The first screen says where the positions sit and what they made; everything else is a row of one
-     folded box below, opened in place and remembered per device. Four type sizes (22 figures and title,
-     16 card titles, 14 text, 12 notes), figures in the serif face, three surfaces. */
   .lp { font-family: var(--font-anthropic-sans); display: flex; flex-direction: column; gap: 16px; line-height: 1.5; font-variant-numeric: tabular-nums; }
   .lp h1, .lp h2, .lp h3, .lp p { margin: 0; }
   .lp-head { display: flex; flex-direction: column; gap: 4px; }
@@ -191,8 +188,7 @@
   .lp-helper-swap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--color-fg-muted); }
   .lp-helper-swap .lp-helper-in { width: 84px; }
   /* Chain snapshots and the historical report have separate clocks. */
-  #lp-current { margin-top: 12px; display: grid; gap: 12px; overflow-wrap: anywhere; }
-  #lp-current:not([hidden]) ~ .lp-asof { margin-top: 4px; }
+  #lp-current { display: grid; gap: 12px; overflow-wrap: anywhere; }
   .snap-row { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; justify-content: space-between; }
   .snap-row h2, .snap-row h3 { font-size: 16px; font-weight: 600; }
   .snap-note, .snap-more, .snap-meta { font-size: 12px; color: var(--color-fg-muted); }
@@ -229,53 +225,195 @@
   .snap-history { border-top: 1px solid var(--color-border-line); padding-top: 15px; margin-top: 4px; }
   @media (max-width: 760px) {
     .snap-chains { grid-template-columns: minmax(0,1fr); }
-    #dash-root:has(#lp-current:not([hidden])) :is(.lp-scope button, .lp-refresh, .site-bar button) { min-height: 44px; font-size: 14px; }
-    #dash-root:has(#lp-current:not([hidden])) .site-bar { margin-bottom: 4px; }
-    .lp-head:has(#lp-current:not([hidden])) .lp-scope { margin-top: 4px; }
+  }
+  /* Keep the selected accounts separate from the in-page destinations. */
+  .lp { --accent: var(--series-1); gap: 14px; }
+  .lp-title, .lp .lp-kpi-value, .lp .lp-card-eth { font-family: inherit; font-weight: 650; letter-spacing: -.025em; }
+  .lp-title { font-size: 21px; white-space: nowrap; }
+  .lp-head { gap: 8px; }
+  .lp-head .site-bar { flex: 1; min-width: 0; margin: 0; gap: 6px; }
+  .lp-titlerow { gap: 10px; }
+  .lp .site-bar button, #lp-refresh { min-height: 44px; font-size: 14px; border: 0; padding: 0 10px; border-radius: 10px; }
+  #lp-refresh { background: var(--accent-fill); color: white; padding: 0 16px; font-weight: 600; }
+  #lp-refresh:disabled { opacity: .7; }
+  .lp-scope { margin: 0; padding: 3px; background: color-mix(in srgb,var(--color-fg) 5%,var(--color-bg)); border: none; align-self: start; }
+  .lp-scope button { min-height: 44px; min-width: 88px; border-radius: 8px; overflow-wrap: anywhere; }
+  .lp-scope button[aria-pressed="true"] { font-weight: 650; }
+  .lp :is(button,summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #portfolio-nav { display: flex; gap: 24px; position: sticky; top: 0; z-index: 8; background: var(--color-bg); border-bottom: 1px solid var(--color-border-line); }
+  #portfolio-nav button, .lp .jump-history, .risk-toggle { appearance: none; background: none; color: var(--color-fg-muted); border: 0; padding: 0; min-height: 44px; font: inherit; cursor: pointer; }
+  #portfolio-nav button { border-bottom: 3px solid transparent; padding-inline: 10px; font-size: 15px; }
+  #portfolio-nav button[aria-current] { border-color: var(--accent); color: var(--color-fg); font-weight: 700; }
+  .lp :is(#history,#balances,#tools,#earn) { scroll-margin-top: 58px; }
+  .lp[tabindex="-1"]:focus, .lp [tabindex="-1"]:focus { outline: none; }
+
+  .snap-overview { background: color-mix(in srgb,var(--accent) 5%,var(--color-panel)); border-radius: 16px; padding: 8px 20px 14px; gap: 3px; display: grid; grid-template-columns: 1fr auto; align-items: center; }
+  .snap-overview.expired { background: color-mix(in srgb,var(--color-warn) 7%,var(--color-panel)); }
+  .snap-overview > .snap-row { justify-content: flex-start; gap: 12px; }
+  .snap-heading h2, .snap-history h2, #balances h2, #tools h2 { font-size: 18px; font-weight: 700; }
+  .snap-heading button.snap-part { color: var(--color-fg-muted); font-size: 12px; border: 1px solid color-mix(in srgb,currentColor 40%,transparent); border-radius: 6px; padding: 1px 6px; }
+  .snap-heading button { font: inherit; background: none; position: relative; cursor: pointer; }
+  .snap-heading button::before { content: ''; position: absolute; inset: -12px 0; }
+  .snap-overview.expired h2, .snap-overview .lp-neg, .lp #lp-asof.lp-neg, #earn-stop { color: var(--color-warn); }
+  .lp .jump-history { color: var(--color-fg-muted); font-size: 13px; }
+  .jump-history::after { content: ' ↘'; }
+  .snap-overview .snap-clock { color: var(--color-fg); }
+  .snap-overview > p { grid-column: 1; }
+  .risk-summary { grid-column: 2; grid-row: 1; display: flex; gap: 16px; align-items: center; justify-content: end; }
+  .risk-summary strong { font-size: 17px; }
+  .risk-toggle { font-size: 14px; font-weight: 600; color: var(--color-warn); text-decoration: underline; text-underline-offset: 4px; }
+  .risk-toggle[aria-pressed="true"] { color: var(--accent); }
+  .snap-overview .valuation { grid-column: 2; grid-row: 2; text-align: end; }
+  .lp .lp-card, .lp-folds { border-radius: 16px; }
+  .snap-position { padding: 18px 20px 6px; gap: 8px; }
+  .snap-position.old { --tone: var(--color-fg-muted); }
+  .snap-position h3 { flex: 1; font-size: 17px; font-weight: 700; }
+  .pair-mark { display: inline-flex; align-items: center; }
+  .pair-mark span { display: grid; place-items: center; border-radius: 50%; width: 24px; height: 24px; color: white; background: #566b86; font: bold 15px/1 sans-serif; border: 2px solid var(--color-panel); }
+  .pair-mark span + span { margin-left: -9px; }
+  .pair-mark [data-asset="ETH"] { background: #5364b1; }
+  .pair-mark [data-asset="BTC"] { background: #bb6308; }
+  .pair-mark [data-asset="USDC"] { background: #1e68ba; }
+  .snap-more summary { font-size: 14px; font-weight: 500; }
+  .snap-track { height: 6px; }
+  .snap-track i { width: 12px; height: 12px; }
+  .snap-price { font-size: 25px; }
+  .snap-grid { align-items: start; }
+  #balances { margin-top: 10px; }
+  .snap-chains { background: var(--color-panel); border-radius: 16px; padding: 4px 18px; border: 1px solid var(--color-border-line); }
+  .snap-chains details:nth-child(-n+2) { border-top: none; }
+  #lp-current .snap-chains summary { min-height: 54px; }
+  .snap-chains b { flex: none; min-width: 76px; }
+  .asset-list { font-size: 13px; color: var(--color-fg-muted); }
+  .chain-limit { font-size: 12px; color: var(--color-fg-muted); margin-left: auto; }
+  .snap-chains summary::after { margin-left: 0 !important; }
+  .snap-chains summary .snap-note { margin-left: auto; }
+  .wallet-line { display: flex; gap: 10px; justify-content: space-between; padding-block: 6px; }
+  .wallet-line > span { display: grid; gap: 3px; text-align: right; }
+  .wallet-line strong { max-width: 40%; }
+  #lp-current:not([hidden]) ~ .lp-pair #earn { order: -1; }
+  .snap-history { padding-top: 24px; margin-top: 12px; }
+  .lp-asof { font-size: 13px; }
+  #earn-context { font-size: 13px; }
+  #earn.unavailable :is(.lp-kpis,.net-line,#benchmarks,.lp-kpi-foot) { display: none; }
+  .lp #k-pnl { font-size: 26px; }
+  #portfolio-nav .back-top { flex: 0 0 44px; margin-left: auto; font-size: 19px; }
+  #earn .net-line { align-items: center; }
+  #earn .lp-kpis { border-top: 1px solid var(--color-border-line); padding-top: 12px; }
+  #earn .lp-bench .lp-kpi-value { font-size: 16px; color: var(--color-fg); }
+  #benchmarks summary { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px; cursor: pointer; }
+  #benchmarks summary::-webkit-details-marker { display:none; }
+  #benchmarks summary::after { content: '+'; margin-left:auto; font-size: 18px; }
+  #benchmarks[open] summary::after { content: '−'; }
+  #report-warning { width: 100%; }
+  .lp-kpi-value { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+  .lp-bench-row .lp-kpi-value { max-width: 55%; }
+  .lp-asof { text-wrap: balance; }
+  #tools { margin-top: 14px; }
+  #booked-body { display: flex; flex-direction: column; gap: 12px; }
+  #booked-toggle { display: none; }
+  @media (max-width: 860px) {
+    #lp-current:not([hidden]) ~ .lp-pair #range { padding: 0 16px; }
+    #lp-current:not([hidden]) ~ .lp-pair #booked-toggle { display: flex; align-items: center; justify-content: space-between; min-height: 52px; cursor: pointer; padding: 0; font: inherit; font-weight: 550; color: inherit; background: none; border: none; }
+    #booked-toggle::after { content: '+'; font-size: 18px; }
+    #booked-toggle[aria-expanded="true"]::after { content: '−'; }
+    #lp-current:not([hidden]) ~ .lp-pair #booked-toggle[aria-expanded="false"] + #booked-body { display: none; }
+    #lp-current:not([hidden]) ~ .lp-pair #booked-body { padding-bottom: 16px; }
+    #lp-current:not([hidden]) ~ .lp-pair #range-title { display:none; }
+  }
+  .lp-sum { min-height: 52px; padding-inline: 18px; }
+  .lp-fold-title { font-weight: 550; }
+  @media (max-width: 760px) {
+    .lp { gap: 10px; }
+    .lp-titlerow { gap: 5px; }
+    .lp-title { font-size: 18px; gap: 6px; }
+    .lp .site-bar button, #lp-refresh { padding-inline: 9px; }
+    .lp-head .site-bar { justify-content: flex-end; gap: 0; }
+    .lp-head #site-addrs { position: absolute; top: 40px; left: 0; max-width: 100%; }
+    .lp-titlerow { position: relative; padding-bottom: 16px; }
+    .lp-scope { align-self: stretch; }
+    .lp-scope button { flex: 1; min-width: 65px; padding: 3px 8px; }
+    #portfolio-nav { justify-content: space-between; gap: 0; }
+    #portfolio-nav button { font-size: 14px; flex: 1; padding: 0; }
+    .snap-overview { grid-template-columns: 1fr; padding: 4px 13px 10px; gap: 0; }
+    .snap-overview > .snap-row { justify-content: space-between; gap: 0 4px; }
+    .snap-heading { gap: 5px; }
+    .snap-heading h2 { font-size: 16px; }
+    .snap-overview .snap-clock, .lp .jump-history { font-size: 12px; }
+    .snap-overview.expired > .snap-row { align-items: center; }
+    .snap-overview .valuation, .risk-summary { grid-column: 1; grid-row: auto; text-align: left; }
+    .risk-summary { justify-content: space-between; min-height: 36px; }
+    .risk-summary strong { font-size: 16px; }
+    .snap-position { gap: 6px; padding: 12px 14px 4px; }
+    .snap-position h3 { font-size: 16px; }
+    .snap-price { font-size: 22px; }
+    .snap-chains { padding: 0 14px; }
+    .snap-chains details:nth-child(2) { border-top: 1px solid var(--color-border-line); }
+    .snap-chains summary { display: grid; grid-template-columns: 1fr auto auto; }
+    .snap-chains .asset-list { grid-column: 1; grid-row: 2; }
+    .snap-chains summary .snap-note { grid-column: 2; grid-row: 1; }
+    .snap-chains .chain-limit { grid-column: 2; grid-row: 2; }
+    .snap-chains summary::after { grid-column: 3; grid-row: 1; }
   }
 </style>
 
 <div class="lp">
   <header class="lp-head">
     <div class="lp-titlerow">
-      <h1 class="lp-title"><img class="lp-logo" src="favicon.svg" alt="" width="22" height="22">Aero LP 收益看板</h1>
-      <button type="button" class="lp-refresh" id="lp-refresh">刷新</button>
+      <h1 class="lp-title"><img class="lp-logo" src="favicon.svg" alt="" width="22" height="22">Aero LP</h1>
+      <button type="button" class="lp-refresh" id="lp-refresh" title="重新读取已发布的数据">刷新</button>
     </div>
-    <p class="lp-asof"><span id="lp-asof">—</span><span id="lp-live"></span></p>
     <div class="lp-scope" role="group" aria-label="查看范围" hidden></div>
-    <section id="lp-current" hidden aria-label="持仓与池价"></section>
+    <p id="read-notice" class="snap-note" role="status" hidden></p>
   </header>
 
+  <nav id="portfolio-nav" aria-label="看板分区">
+    <button type="button" data-jump="top" aria-current="location">仓位</button>
+    <button type="button" data-jump="balances" hidden>钱包余额</button>
+    <button type="button" data-jump="history">历史收益</button>
+    <button type="button" data-jump="tools">工具</button>
+    <button type="button" data-jump="top" class="back-top" aria-label="返回顶部切换钱包">↑</button>
+  </nav>
+  <section id="lp-current" hidden aria-label="持仓与池价"></section>
+  <p class="lp-asof"><span id="lp-asof">—</span><span id="lp-live"></span></p>
   <div class="lp-pair">
     <section class="lp-card" id="range">
-      <div class="lp-card-head"><h2 id="range-title">仓位</h2><span class="lp-card-eth" id="range-eth"></span></div>
-      <p class="lp-state" id="range-state">—</p>
-      <div class="lp-ranges" id="range-rows"></div>
-      <div class="lp-decide" id="decide"></div>
-      <p class="lp-range-sub" id="range-outside" hidden></p>
+      <button type="button" id="booked-toggle" aria-expanded="false" aria-controls="booked-body">核算时的仓位</button>
+      <div id="booked-body">
+        <div class="lp-card-head"><h2 id="range-title">仓位</h2><span class="lp-card-eth" id="range-eth"></span></div>
+        <p class="lp-state" id="range-state">—</p>
+        <div class="lp-ranges" id="range-rows"></div>
+        <div class="lp-decide" id="decide"></div>
+        <p class="lp-range-sub" id="range-outside" hidden></p>
+      </div>
     </section>
 
     <section class="lp-card" id="earn">
-      <h2>赚了多少</h2>
-      <div class="lp-kpis">
-        <div class="lp-kpi"><span class="lp-kpi-label">累计利息</span><span class="lp-kpi-value" id="k-earn">—</span><span class="lp-kpi-sub" id="k-earn-sub">—</span></div>
-        <div class="lp-kpi"><span class="lp-kpi-label" id="k-apr-label">近 7 日年化</span><span class="lp-kpi-value" id="k-apr">—</span><span class="lp-kpi-sub" id="k-apr-sub">—</span></div>
-      </div>
-      <div class="lp-bench">
-        <div class="lp-bench-row">
-          <div class="lp-bench-info"><span class="lp-kpi-label">对比持有 USDC</span><span class="lp-kpi-sub" id="k-pnl-pct">—</span></div>
-          <span class="lp-kpi-value" id="k-pnl">—</span>
-        </div>
-        <div class="lp-bench-row">
-          <div class="lp-bench-info"><span class="lp-kpi-label">对比原币不动</span><span class="lp-kpi-sub" id="k-hodl-sub">—</span></div>
-          <span class="lp-kpi-value" id="k-hodl">—</span>
-        </div>
-        <div class="lp-bench-row">
-          <div class="lp-bench-info"><span class="lp-kpi-label">对比全拿 ETH</span><span class="lp-kpi-sub" id="k-eth-sub">—</span></div>
-          <span class="lp-kpi-value" id="k-eth">—</span>
-        </div>
+      <h2 id="earn-title">累计盈亏</h2>
+      <p class="lp-muted" id="earn-context"></p>
+      <p id="earn-stop" role="status" hidden></p>
+      <div class="lp-bench-row net-line">
+        <div class="lp-bench-info"><span class="lp-kpi-label">对比持有 USDC</span><span class="lp-kpi-sub" id="k-pnl-pct">—</span></div>
+        <span class="lp-kpi-value" id="k-pnl">—</span>
       </div>
       <p class="lp-kpi-foot" id="k-invested">—</p>
+      <div class="lp-kpis">
+        <div class="lp-kpi"><span class="lp-kpi-label">累计手续费与奖励</span><span class="lp-kpi-value" id="k-earn">—</span><span class="lp-kpi-sub" id="k-earn-sub">—</span></div>
+        <div class="lp-kpi"><span class="lp-kpi-label" id="k-apr-label">近 7 日年化</span><span class="lp-kpi-value" id="k-apr">—</span><span class="lp-kpi-sub" id="k-apr-sub">—</span></div>
+      </div>
+      <details id="benchmarks">
+        <summary>和持有原币或 ETH 相比</summary>
+        <div class="lp-bench">
+          <div class="lp-bench-row">
+            <div class="lp-bench-info"><span class="lp-kpi-label">相比持有原币</span><span class="lp-kpi-sub" id="k-hodl-sub">—</span></div>
+            <span class="lp-kpi-value" id="k-hodl">—</span>
+          </div>
+          <div class="lp-bench-row">
+            <div class="lp-bench-info"><span class="lp-kpi-label">相比全部持有 ETH</span><span class="lp-kpi-sub" id="k-eth-sub">—</span></div>
+            <span class="lp-kpi-value" id="k-eth">—</span>
+          </div>
+        </div>
+      </details>
       <div class="lp-warn" id="lp-warn" role="alert" hidden>
         <p id="warn-unpriced" hidden></p>
         <details class="lp-fold lp-fold-in" id="checks" hidden>
@@ -289,84 +427,7 @@
     </section>
   </div>
 
-  <div class="lp-folds">
-    <details class="lp-fold" id="exit" data-fold="exit">
-      <summary><span class="lp-sum"><span class="lp-fold-title" id="exit-title">撤出后的 ETH 成本价</span><span class="lp-fold-hint lp-fig" id="exit-hint"></span><span class="lp-chev" aria-hidden="true"></span></span></summary>
-      <div class="lp-fold-body">
-        <div class="lp-exits" id="exit-rows"></div>
-      </div>
-    </details>
-
-    <details class="lp-fold" id="pools" data-fold="pools" hidden>
-      <summary><span class="lp-sum"><span class="lp-fold-title">哪个池子利息高</span><span class="lp-fold-hint" id="pools-hint"></span><span class="lp-chev" aria-hidden="true"></span></span></summary>
-      <div class="lp-fold-body">
-        <div class="lp-pools-bar">
-          <div class="lp-switch lp-pool-switch" role="group" aria-label="选择池子币对" id="pools-pair" hidden><button type="button" data-pair="usdc">ETH / USDC</button><button type="button" data-pair="btc">ETH / BTC</button></div>
-          <span class="lp-pools-line" id="pools-line" hidden></span>
-        </div>
-        <div class="lp-pools-sim" id="pools-sim">
-          <div class="lp-switch" role="group" aria-label="测算宽度" id="pools-width"></div>
-          <div class="lp-switch" role="group" aria-label="测算资金" id="pools-amt">
-            <button type="button" data-amt="current">当前</button>
-            <button type="button" data-amt="3000">$3K</button>
-            <button type="button" data-amt="10000">$10K</button>
-            <button type="button" data-amt="30000">$30K</button>
-          </div>
-          <div class="lp-switch" role="group" aria-label="选池模式" id="pools-sort">
-            <button type="button" data-sort="daily">每日优选</button>
-            <button type="button" data-sort="steady">7日稳健</button>
-          </div>
-        </div>
-        <div class="lp-pools-pick" id="pools-move" hidden></div>
-        <p class="lp-note" id="pools-note"></p>
-        <div class="lp-tablewrap"><table class="lp-pools"><thead><tr><th>池子</th><th>质押 AERO</th><th>不质押手续费</th></tr></thead><tbody id="pools-body"></tbody></table></div>
-        <button type="button" class="lp-refresh lp-more" id="pools-more" hidden></button>
-      </div>
-    </details>
-
-    <details class="lp-fold" id="helper" data-fold="helper">
-      <summary><span class="lp-sum"><span class="lp-fold-title">挂区间助手</span><span class="lp-fold-hint" id="helper-hint">实时上下沿 · 一键复制</span><span class="lp-chev" aria-hidden="true"></span></span></summary>
-      <div class="lp-fold-body">
-        <div class="lp-helper-row">
-          <div class="lp-switch" role="group" aria-label="选择币对" id="helper-pool"></div>
-          <div class="lp-helper-actions">
-            <button type="button" class="lp-refresh" id="helper-flip">ETH/BTC ⇄</button>
-            <button type="button" class="lp-refresh" id="helper-reload">刷新</button>
-          </div>
-        </div>
-        <div class="lp-helper-bar">
-          <div class="lp-switch" role="group" aria-label="区间宽度" id="helper-width"></div>
-          <label class="lp-note">±<input type="number" class="lp-helper-in" id="helper-custom" min="0.2" max="50" step="0.1" placeholder="5">%</label>
-        </div>
-        <div class="lp-helper-now">
-          <span>当前市价 <b class="lp-helper-price" id="helper-now">—</b> <span class="lp-note" id="helper-unit"></span></span>
-          <span class="lp-note" id="helper-meta"></span>
-        </div>
-        <div class="lp-helper-grid">
-          <div class="lp-helper-box">
-            <div class="lp-helper-box-main"><span class="lp-kpi-label" id="helper-lo-lbl">下沿（Min Price）</span><span class="lp-helper-val" id="helper-lo">—</span></div>
-            <button type="button" class="lp-helper-copy" id="helper-copy-lo">复制</button>
-          </div>
-          <div class="lp-helper-box">
-            <div class="lp-helper-box-main"><span class="lp-kpi-label" id="helper-hi-lbl">上沿（Max Price）</span><span class="lp-helper-val" id="helper-hi">—</span></div>
-            <button type="button" class="lp-helper-copy" id="helper-copy-hi">复制</button>
-          </div>
-        </div>
-        <p class="lp-line" id="helper-ratio"></p>
-        <p class="lp-note" id="helper-eval"></p>
-        <div class="lp-helper-swap">
-          <label>计划投入 <input type="number" class="lp-helper-in" id="helper-eth" min="0" step="any" placeholder="ETH 数量"> <span id="helper-in-unit">ETH</span></label>
-          <div class="lp-switch" role="group" aria-label="按当前 ETH 比例填入" id="helper-pct">
-            <button type="button" id="helper-pct-idle" data-pct="idle" hidden>空闲 ETH</button>
-            <button type="button" data-pct="0.25">25%</button>
-            <button type="button" data-pct="0.5">50%</button>
-            <button type="button" data-pct="1">全部</button>
-          </div>
-        </div>
-        <p class="lp-line" id="helper-plan"></p>
-      </div>
-    </details>
-
+  <div class="lp-folds" id="performance-detail">
     <details class="lp-fold" id="compare" data-fold="compare" hidden>
       <summary><span class="lp-sum"><span class="lp-fold-title" id="compare-title">两个钱包对比</span><span class="lp-chev" aria-hidden="true"></span></span></summary>
       <div class="lp-fold-body">
@@ -409,13 +470,97 @@
     </details>
   </div>
 
+  <div class="snap-row" id="tools">
+    <h2>分析工具</h2>
+    <span class="snap-note">估算与模拟，不计入已核算收益</span>
+    <p id="report-warning" class="snap-note" hidden></p>
+  </div>
+  <div class="lp-folds">
+    <details class="lp-fold" id="exit" data-fold="exit">
+      <summary><span class="lp-sum"><span class="lp-fold-title" id="exit-title">撤出后的 ETH 成本价</span><span class="lp-fold-hint lp-fig" id="exit-hint"></span><span class="lp-chev" aria-hidden="true"></span></span></summary>
+      <div class="lp-fold-body">
+        <div class="lp-exits" id="exit-rows"></div>
+      </div>
+    </details>
+
+    <details class="lp-fold" id="pools" data-fold="pools" hidden>
+      <summary><span class="lp-sum"><span class="lp-fold-title">各池收益率比较</span><span class="lp-fold-hint" id="pools-hint"></span><span class="lp-chev" aria-hidden="true"></span></span></summary>
+      <div class="lp-fold-body">
+        <div class="lp-pools-bar">
+          <div class="lp-switch lp-pool-switch" role="group" aria-label="选择池子币对" id="pools-pair" hidden><button type="button" data-pair="usdc">ETH / USDC</button><button type="button" data-pair="btc">ETH / BTC</button></div>
+          <span class="lp-pools-line" id="pools-line" hidden></span>
+        </div>
+        <div class="lp-pools-sim" id="pools-sim">
+          <div class="lp-switch" role="group" aria-label="测算宽度" id="pools-width"></div>
+          <div class="lp-switch" role="group" aria-label="测算资金" id="pools-amt">
+            <button type="button" data-amt="current">当前</button>
+            <button type="button" data-amt="3000">$3K</button>
+            <button type="button" data-amt="10000">$10K</button>
+            <button type="button" data-amt="30000">$30K</button>
+          </div>
+          <div class="lp-switch" role="group" aria-label="选池模式" id="pools-sort">
+            <button type="button" data-sort="daily">每日优选</button>
+            <button type="button" data-sort="steady">7日稳健</button>
+          </div>
+        </div>
+        <div class="lp-pools-pick" id="pools-move" hidden></div>
+        <p class="lp-note" id="pools-note"></p>
+        <div class="lp-tablewrap"><table class="lp-pools"><thead><tr><th>池子</th><th>质押 AERO</th><th>不质押手续费</th></tr></thead><tbody id="pools-body"></tbody></table></div>
+        <button type="button" class="lp-refresh lp-more" id="pools-more" hidden></button>
+      </div>
+    </details>
+
+    <details class="lp-fold" id="helper" data-fold="helper">
+      <summary><span class="lp-sum"><span class="lp-fold-title">区间计算器</span><span class="lp-fold-hint" id="helper-hint">估算价格上下限</span><span class="lp-chev" aria-hidden="true"></span></span></summary>
+      <div class="lp-fold-body">
+        <div class="lp-helper-row">
+          <div class="lp-switch" role="group" aria-label="选择币对" id="helper-pool"></div>
+          <div class="lp-helper-actions">
+            <button type="button" class="lp-refresh" id="helper-flip">ETH/BTC ⇄</button>
+            <button type="button" class="lp-refresh" id="helper-reload">刷新</button>
+          </div>
+        </div>
+        <div class="lp-helper-bar">
+          <div class="lp-switch" role="group" aria-label="区间宽度" id="helper-width"></div>
+          <label class="lp-note">±<input type="number" class="lp-helper-in" id="helper-custom" min="0.2" max="50" step="0.1" placeholder="5">%</label>
+        </div>
+        <div class="lp-helper-now">
+          <span>当前市价 <b class="lp-helper-price" id="helper-now">—</b> <span class="lp-note" id="helper-unit"></span></span>
+          <span class="lp-note" id="helper-meta"></span>
+        </div>
+        <div class="lp-helper-grid">
+          <div class="lp-helper-box">
+            <div class="lp-helper-box-main"><span class="lp-kpi-label" id="helper-lo-lbl">下沿（Min Price）</span><span class="lp-helper-val" id="helper-lo">—</span></div>
+            <button type="button" class="lp-helper-copy" id="helper-copy-lo">复制</button>
+          </div>
+          <div class="lp-helper-box">
+            <div class="lp-helper-box-main"><span class="lp-kpi-label" id="helper-hi-lbl">上沿（Max Price）</span><span class="lp-helper-val" id="helper-hi">—</span></div>
+            <button type="button" class="lp-helper-copy" id="helper-copy-hi">复制</button>
+          </div>
+        </div>
+        <p class="lp-line" id="helper-ratio"></p>
+        <p class="lp-note" id="helper-eval"></p>
+        <div class="lp-helper-swap">
+          <label>计划投入 <input type="number" class="lp-helper-in" id="helper-eth" min="0" step="any" placeholder="ETH 数量"> <span id="helper-in-unit">ETH</span></label>
+          <div class="lp-switch" role="group" aria-label="按当前 ETH 比例填入" id="helper-pct">
+            <button type="button" id="helper-pct-idle" data-pct="idle" hidden>空闲 ETH</button>
+            <button type="button" data-pct="0.25">25%</button>
+            <button type="button" data-pct="0.5">50%</button>
+            <button type="button" data-pct="1">全部</button>
+          </div>
+        </div>
+        <p class="lp-line" id="helper-plan"></p>
+      </div>
+    </details>
+
+  </div>
   <details class="lp-foot-help" id="about">
-    <summary>口径说明</summary>
+    <summary>这些数字怎么算</summary>
     <ul>
       <li>年化：「每日优选」下表格大字、排序与推荐均按近 24 小时各整点年化中位数（24h）计算，跨池领先达到换仓门槛且 1 天内回本才亮绿框建议换仓；若当前 3–6 小时实时年化较 24h 回落超过 35%，自动降级为可关注并提示注意摊薄或减产。切到「7日稳健」时大字与排序同步切换为 min(7日, 24h)，每行淡化收益较低的一列。</li>
       <li>损耗线：按近 7 天汇率波动估算的区间无常损耗年化，年化高于它才划算。</li>
-      <li>成本价：按此刻撤出后拿着手里的币，涨到目标价卖出可保本并保留全部已赚利息。</li>
-      <li>更新：价格每 15 秒链上直读，持仓/利息约每 10 分钟更新，池子对比与提醒每整点更新（北京时间）。</li>
+      <li>成本价：按报表仓位模拟撤出后持有的币，涨到目标价卖出可保本并保留全部已赚利息。</li>
+      <li>更新：时间均为北京时间。刷新只重新读取已发布的数据和可用报价，不会启动后台核算。</li>
     </ul>
   </details>
 </div>
@@ -466,11 +611,53 @@
   const labelOf = (k) => scopeList().find((s) => s.key === k)?.label ?? k;
   const scope = () => { const keys = scopeList().map((s) => s.key), p = dash.params().scope; return keys.includes(p) ? p : keys.includes('total') ? 'total' : keys[0] ?? 'total'; };
   const scopeBox = root.querySelector('.lp-scope');
+  // Local jumps leave the URL, address-editor history and data subscriptions alone.
+  const nav = $('portfolio-nav');
+  const bar = document.querySelector('.site-bar');
+  if (bar) {
+    $('lp-refresh').before(bar);
+    scopeBox.before($('site-add'), $('site-req'));
+  }
+  $('booked-toggle').addEventListener('click', e => {
+    const toggle = e.currentTarget;
+    toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'));
+  });
+  const destination = name => name === 'top' ? root : name === 'history' ? $('history') || $('earn') : $(name);
+  const navLinks = Array.from(nav.querySelectorAll('button:not(.back-top)'));
+  let jumped;
+  const near = el => el.getBoundingClientRect().top < innerHeight && el.getBoundingClientRect().bottom > 0;
+  function trackSection() {
+    let current = navLinks[0];
+    for (const link of navLinks.slice(1)) {
+      const el = destination(link.dataset.jump);
+      if (!link.hidden && el && el.getBoundingClientRect().top <= nav.offsetHeight + 24) current = link;
+    }
+    if (jumped && jumped.y === scrollY && destination(jumped.name) && near(destination(jumped.name))) {
+      current = navLinks.find(link => link.dataset.jump === jumped.name);
+    } else jumped = null;
+    for (const link of navLinks) {
+      if (link === current) link.setAttribute('aria-current','location');
+      else link.removeAttribute('aria-current');
+    }
+  }
+  window.addEventListener('scroll', trackSection, { passive:true });
+  window.addEventListener('resize', trackSection);
+  root.addEventListener('click', e => {
+    const control = e.target.closest('button[data-jump]');
+    if (!control) return;
+    const target = destination(control.dataset.jump);
+    target.tabIndex = -1;
+    target.focus({preventScroll:true});
+    if (target === root) window.scrollTo(0,0);
+    else target.scrollIntoView({block:'start'});
+    jumped = {name:control.dataset.jump, y:scrollY};
+    trackSection();
+  });
   scopeBox.addEventListener('click', (e) => { const b = e.target.closest('button[data-scope]'); if (b) dash.setParams({ scope: b.dataset.scope }); });
   function drawScopes(sc) {
     const list = [...scopeList()].sort((a, b) => (a.key === 'total' ? -1 : b.key === 'total' ? 1 : 0));
     scopeBox.hidden = list.length < 2;
-    const keys = list.map((s) => s.key).join(',');
+    const keys = JSON.stringify(list);
     if (scopeBox.dataset.keys !== keys) {
       scopeBox.dataset.keys = keys;
       scopeBox.replaceChildren(...list.map((s) => { const b = document.createElement('button'); b.type = 'button'; b.dataset.scope = s.key; b.textContent = s.label; return b; }));
@@ -861,7 +1048,7 @@
     const [u, l] = ratePair(v.usual, v.line), own = `单钱包：7日 ${u} ${v.kind === 'under' ? '低于' : '高于'}损耗线 ${l}`;
     if (under && !p.quote && v.kind !== 'move') return { due: true, text: `已出区间满 24 小时 · ${belowWaitText(v, P, costPrice, apart ? own : '')}` };
     if (v.kind === 'under') return { due: true, text: `已出区间满 24 小时 · ${apart ? `${own}，` : ''}低于损耗线，重挂不划算。` };
-    if (p.quote) return { due: true, text: `已出区间满 24 小时 · ${apart ? own : `7日 ${u} 高过损耗线 ${l}`} · 可用下方「挂区间助手」重挂` };
+    if (p.quote) return { due: true, text: `已出区间满 24 小时 · ${apart ? own : `7日 ${u} 高过损耗线 ${l}`} · 可用下方「区间计算器」重挂` };
     const nb = recentre(p, P, v.spacing);
     if (!(nb.low > 0 && nb.high > nb.low)) return done;
     let swap = '';
@@ -1045,7 +1232,7 @@
   const historicalOnly = () => !!dash.data('current').data?.length;
   const noLpAtCutoff = '截至核算时点，没有 LP 仓位';
   function drawRange(s) {
-    const historical = historicalOnly();
+    const historical = historicalOnly() || !!staleHours(s);
     setText($('range-title'), historical ? '核算时的仓位' : '仓位');
     const state = $('range-state'), list = $('range-rows');
     list.replaceChildren();
@@ -1071,7 +1258,7 @@
     const items = multi ? [...order.flatMap((w) => { const mine = ps.filter((p) => p.wallet === w); return mine.length ? mine : [w]; }), ...ps.filter((p) => !order.includes(p.wallet))] : ps;
     // While the data is old the positions may have changed: no line says what to do with them. On a total
     // view each position is judged by its own wallet's row among the view's rows.
-    const stale = staleHours(s) > 0, S = dash.data('summary'), rows = S.status === 'ok' ? S.data : [];
+    const stale = historical, S = dash.data('summary'), rows = S.status === 'ok' ? S.data : [];
     const [peAll, puAll] = poolOut(s.curve?.positions ?? [], (q) => q.pool ?? now);
     const uAll = s.curve ? s.curve.usd + (s.btc_fix_delta ?? 0) + puAll : 0;
     const rawCost = s.curve ? needed(s.curve.eth + peAll, uAll, s.invested_usd + s.earn_total_usd) : null;
@@ -1163,7 +1350,7 @@
   function drawDecide(s) {
     const box = $('decide');
     box.replaceChildren();
-    if (!s || staleHours(s)) return;
+    if (!s || historicalOnly() || staleHours(s)) return;
     const positions = mergeRanges(s.curve?.positions ?? []);
     const regular = positions.filter((p) => !p.quote && !orderKind(p));
     const regularIn = regular.filter((p) => placeOf(p, s.eth_usd).inside);
@@ -1349,7 +1536,7 @@
       rows.textContent = '—'; setText(hint, ''); return;
     }
     const now = s.eth_usd;
-    const out = !ps.length ? exitBlock(['全拿利息目标', historicalOnly() ? noLpAtCutoff : '现在没有仓位'], '', s, [0, 0], ['现价', now])
+    const out = !ps.length ? exitBlock(['全拿利息目标', historicalOnly() || staleHours(s) ? noLpAtCutoff : '现在没有仓位'], '', s, [0, 0], ['现价', now])
       : exitBlock(['全拿利息目标', exitBelow(s)], '', s, poolOut(ps, (p) => p.pool ?? now), ['现价', now]);
     setText($('exit-title'), out.dual ? '撤出后的 ETH / BTC 成本价' : '撤出后的 ETH 成本价');
     rows.append(out.node);
@@ -1666,7 +1853,7 @@
       ['盈亏（vs USDC）', (r) => ({ main: fmtSigned(r.pnl_usd), sub: emptied(r) ? '' : fmtPct(r.pnl_pct) }), (r) => r.pnl_usd],
       ['vs 原币不动', (r) => (r.vs_hodl_usd == null || emptied(r) ? '—' : fmtSigned(r.vs_hodl_usd)), (r) => (emptied(r) ? 0 : r.vs_hodl_usd)],
       ['vs 全拿 ETH', (r) => (r.vs_eth_usd == null || emptied(r) ? '—' : fmtSigned(r.vs_eth_usd)), (r) => (emptied(r) ? 0 : r.vs_eth_usd)],
-      ['累计利息', (r) => ({ main: fmtUsd(r.earn_total_usd), sub: `昨 ${fmtUsd(r.yesterday_usd)} · 今 ${fmtUsd(r.today_usd)}` })],
+      ['手续费与奖励', (r) => ({ main: fmtUsd(r.earn_total_usd), sub: `前一日 ${fmtUsd(r.yesterday_usd)} · 核算日 ${fmtUsd(r.today_usd)}` })],
       ['近 7 日年化', (r) => (r.apr_7d == null ? '—' : `${fmtRate(r.apr_7d)}${r.apr_days < 7 ? `（${r.apr_days} 天）` : ''}`)],
       ['未卖 AERO', (r) => fmtUsd(r.aero_unsold_usd)],
       ['撤出成本价', exitCostCell],
@@ -1929,7 +2116,7 @@
       const { p, fx } = r;
       const tr = document.createElement('tr');
       tr.className = 'lp-pool-click';
-      tr.title = '点行用挂区间助手测算上下沿';
+      tr.title = '点行用区间计算器测算上下沿';
       tr.addEventListener('click', () => openPoolInHelper(p, activePair, simW));
       const winCol = (r.fe.main ?? -1) > (r.st.main ?? -1) ? 'fee' : 'staked';
       const head = el('td');
@@ -2124,14 +2311,23 @@
   setInterval(() => { if (!document.hidden) readLive(); }, LIVE_EVERY);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) readLive(); });
   const refreshBtn = $('lp-refresh');
+  let noticeTimer;
   refreshBtn.addEventListener('click', async () => {
     refreshBtn.disabled = true; refreshBtn.textContent = '刷新中…';
     const asOf = () => { const S = dash.data('summary'); return S.status === 'ok' ? S.data[0]?.as_of ?? null : null; };
-    const before = asOf();
+    const group = dash.current?.(), before = asOf(), positions = dash.data('current').data;
+    const notice = $('read-notice');
+    clearTimeout(noticeTimer);
+    notice.hidden = true;
     try {
       const [ok] = await Promise.all([dash.refresh?.(), readLive()]);
       dataFailed = dash.readFailed?.() ?? (ok === false);
-      // Asked for and nothing newer came: say for a while how often the data is updated, rather than nothing.
+      if (group === dash.current?.() && positions?.length && !dataFailed && ok === true) {
+        const same = before === asOf() && JSON.stringify(positions) === JSON.stringify(dash.data('current').data);
+        setText(notice, same ? '已重新读取，暂无新发布的数据' : '已读取新版本，请核对各栏时间');
+        notice.hidden = false;
+        noticeTimer = setTimeout(() => { notice.hidden = true; }, 5000);
+      }
       noNews = ok === true && before && asOf() === before ? { asOf: before, until: Date.now() + 30e3 } : null;
     } finally { refreshBtn.disabled = false; refreshBtn.textContent = '刷新'; drawHead(current()); }
   });
@@ -2355,6 +2551,16 @@
     const card = snapEl(grid, 'article', 'lp-card snap-position' + (warning ? ' old' : lp.inRange ? '' : ' out'));
     const head = snapEl(card, 'div', 'snap-row');
     snapEl(head, 'h3', '', q ? q.base + ' / ' + q.quote : lp.units);
+    if (q) {
+      const coins = snapEl(head, 'span', 'pair-mark');
+      coins.setAttribute('aria-hidden', 'true');
+      for (const token of [q.base, q.quote]) {
+        const symbol = token.replace(/^(cb|W)(?=ETH|BTC)/, '');
+        const icon = snapEl(coins, 'span', '', symbol === 'ETH' ? '♦' : symbol === 'BTC' ? '₿' : symbol === 'USDC' ? 'C' : symbol[0]);
+        icon.dataset.asset = symbol;
+      }
+      head.prepend(coins);
+    }
     const state = lp.inRange ? '区间内' : '区间外';
     snapEl(head, 'span', 'snap-state', warning === '快照已过期' ? '已过期 · 当时' + state : warning || state);
     snapEl(card, 'div', 'snap-meta', [owner, row.label, warning ? at : at.slice(-8), lp.staked ? '质押' : '直持'].join(' · '));
@@ -2395,7 +2601,9 @@
     const overview = snapEl(panel, 'div', 'snap-overview');
     const title = snapEl(overview, 'div', 'snap-row');
     const heading = snapEl(title, 'div', 'snap-heading');
-    if (lateHistory) snapEl(title, 'span', 'snap-part', '历史收益暂未更新');
+    const historyLink = snapEl(title, 'button', 'jump-history', lateHistory ? '历史收益暂未更新' : '查看历史收益');
+    historyLink.type = 'button';
+    historyLink.dataset.jump = 'history';
     // Only the selected wallets' actual chain times count, never the page load time.
     const expected = s.scope === 'total' ? walletKeys() : [s.scope];
     const times = [], old = [], abnormal = [];
@@ -2403,8 +2611,9 @@
       .filter(([key]) => !rows.some(r => r.chain === key)).map(([, label]) => label);
     const grid = snapEl(panel, 'div', 'snap-grid');
     const balances = snapEl(panel, 'div', 'snap-row');
-    snapEl(balances, 'h2', '', '链上余额');
-    snapEl(balances, 'span', 'snap-note', '展开查看各账户');
+    balances.id = 'balances';
+    snapEl(balances, 'h2', '', '钱包余额 · ' + labelOf(s.scope));
+    const balanceNote = snapEl(balances, 'span', 'snap-note', '不含池内资产 · 展开看明细');
     const chains = snapEl(panel, 'div', 'snap-chains');
     let partial = false, unsupported = 0;
     for (const row of rows) {
@@ -2422,16 +2631,20 @@
       const item = snapEl(chains, 'details');
       const summary = snapEl(item, 'summary', 'snap-row');
       snapEl(summary, 'b', '', row.label);
-      if (limited) snapEl(summary, 'span', 'snap-part', '部分覆盖');
+      const tokens = [...new Set(selected.flatMap(p => p.balances.map(b => b.split(' ').at(-1))))];
+      if (tokens.length) snapEl(summary, 'span', 'asset-list', tokens.slice(0,3).join(' · ') + (tokens.length > 3 ? ' …' : ''));
+      if (limited) snapEl(summary, 'span', 'chain-limit', '部分覆盖');
       const at = validTime(row.at) ? stamp(row.at) : '时间未知';
       snapEl(summary, 'span', warning ? 'snap-note lp-neg' : 'snap-note', warning ? warning + ' · ' + at : at);
-      snapEl(item, 'p', 'lp-muted', '区块 ' + row.number);
+      snapEl(item, 'p', 'lp-muted', at + ' · 区块 ' + row.number);
       if (incomplete) snapEl(item, 'p', 'lp-neg', '缺少账户快照：' + expected.filter(k => !selected.some(p => p.scope === k)).map(labelOf).join('、'));
       for (const p of selected) {
         const label = labelOf(p.scope);
-        const line = snapEl(item, 'p');
+        const line = snapEl(item, 'p', 'wallet-line');
         snapEl(line, 'strong', '', label + (p.partial ? '（部分）' : ''));
-        snapEl(line, 'span', '', ' · ' + (p.balances.join(' · ') || '暂无可列余额'));
+        const amounts = snapEl(line, 'span');
+        for (const amount of p.balances) snapEl(amounts, 'span', '', amount);
+        if (!p.balances.length) amounts.textContent = '暂无可列余额';
         if (p.partial) {
           const { limited = [], unsupported: unknown = [] } = p.coverage ?? {};
           if (!limited.length && !unknown.length) snapEl(item, 'p', 'snap-part', '旧快照未记录具体原因，不能确认全部仓位。');
@@ -2453,32 +2666,72 @@
     }
     const allOld = !times.length && old.length && !abnormal.length && !missing.length;
     snapEl(heading, 'h2', allOld ? 'lp-neg' : '', times.length ? '当前仓位' : allOld ? '持仓快照已过期' : '持仓时间待确认');
-    if (partial) snapEl(heading, 'span', 'snap-part', '部分覆盖');
-    if (allOld) times.push(...rows.map(row => row.at));
+    if (partial || missing.length) {
+      const coverage = snapEl(heading, 'button', 'snap-part', '部分覆盖');
+      coverage.type = 'button';
+      coverage.dataset.jump = 'balances';
+      coverage.setAttribute('aria-label','部分覆盖，查看钱包余额和覆盖说明');
+    }
+    if (allOld) {
+      overview.classList.add('expired');
+      times.push(...rows.map(row => row.at));
+      balanceNote.textContent = '上次快照 · 仅供回看';
+      if (grid.childElementCount > 1) for (const badge of grid.querySelectorAll('.snap-state')) badge.textContent = badge.textContent.replace('已过期 · ', '');
+      for (const line of chains.querySelectorAll('summary .lp-neg')) {
+        line.classList.remove('lp-neg');
+        line.textContent = line.textContent.replace('快照已过期 · ', '');
+      }
+    }
     if (times.length) {
       const start = stamp(Math.min(...times)), end = stamp(Math.max(...times));
       const span = start === end ? start : start + ' – ' + end.slice(start.slice(0,5) === end.slice(0,5) ? 6 : 0);
       snapEl(overview, 'p', 'snap-clock', (allOld ? '上次' : old.length || abnormal.length || missing.length ? '可用链' : '各链') + '快照 ' + span + ' UTC+8');
     }
     const warnings = [
-      allOld ? '所有链的快照都已超过 15 分钟' : old.length && old.join('、') + ' 快照已过期',
+      allOld ? '已超过 15 分钟，仅供回看，请勿据此做当前决策' : old.length && old.join('、') + ' 快照已过期',
       abnormal.length && abnormal.join('、') + ' 时间异常',
       missing.length && missing.join('、') + ' 缺少快照',
-      (old.length || abnormal.length) && '异常或过期数据仅供回看',
-      unsupported && '有 ' + unsupported + ' 个 LP 含未配置代币，展开链上余额查看',
+      !allOld && (old.length || abnormal.length) && '异常或过期数据仅供回看',
+      unsupported && '有 ' + unsupported + ' 个 LP 含未配置代币，展开钱包余额查看',
       dataFailed && '本次读取失败，保留上次快照',
     ].filter(Boolean);
     if (warnings.length) snapEl(overview, 'p', 'snap-note lp-neg', warnings.join(' · '));
-    if (!grid.childElementCount && !unsupported) snapEl(grid, 'p', 'lp-muted', '快照中暂无可列的活跃仓位');
+    const cards = Array.from(grid.children), fresh = cards.filter(card => !card.classList.contains('old'));
+    const outside = fresh.filter(card => card.classList.contains('out'));
+    if (cards.length) {
+      const stats = snapEl(overview, 'div', 'risk-summary');
+      snapEl(stats, 'strong', '', allOld ? '当时列出 ' + cards.length + ' 笔 LP' :
+        fresh.length ? '已核实 ' + fresh.length + ' 笔 LP' : '当前状态未知');
+      if (outside.length) {
+        const risk = snapEl(stats, 'button', 'risk-toggle');
+        risk.type = 'button';
+        risk.id = 'risk-only';
+        const explanation = snapEl(overview, 'p', 'snap-note', '区间外通常不赚交易手续费。点“查看全部”恢复完整列表。');
+        const filter = on => {
+          explanation.hidden = !on;
+          risk.setAttribute('aria-pressed', String(on));
+          setText(risk, on ? '查看全部' : '区间外 ' + outside.length + ' 笔 ›');
+          for (const card of cards) card.hidden = on && !outside.includes(card);
+        };
+        filter(false);
+        risk.addEventListener('click', () => filter(risk.getAttribute('aria-pressed') !== 'true'));
+      } else if (fresh.length) snapEl(stats, 'span', 'lp-muted', '已核实的均在区间内');
+    } else snapEl(grid, 'p', 'lp-card empty-state', partial || unsupported || missing.length
+      ? '暂无可列的仓位，覆盖不全，无法确认是否空仓。' : '这次快照中没有活跃的 LP 仓位。');
+    snapEl(overview, 'span', 'snap-note valuation', '只显示已核实的数量，不估算总资产');
+
     snapEl(panel, 'p', 'snap-note', (partial ? '展开标有「部分覆盖」的链查看原因。' : '') + '仅查已配置的币种和仓位管理器。未列出不代表为零，不含待领款或在途资金。');
     const history = snapEl(panel, 'div', 'snap-history snap-row');
-    snapEl(history, 'h2', '', '历史报表');
-    snapEl(history, 'span', 'snap-note', '上方快照不计入现值与收益');
+    history.id = 'history';
+    snapEl(history, 'h2', '', '历史收益 · ' + labelOf(s.scope));
+    snapEl(history, 'span', 'snap-note', '持仓快照不计入现值与收益');
   }
   setInterval(() => { if (dash.data('current').data?.length) drawHead(current()); }, 30000);
   function drawHead(s) {
     drawSnapshot(s);
     const timeLine = $('lp-asof').parentElement, panel = $('lp-current');
+    nav.querySelector('[data-jump="balances"]').hidden = panel.hidden;
+    setText(nav.querySelector('[data-jump="history"]'), panel.hidden ? '盈亏' : '历史收益');
     if (!panel.hidden && panel.nextElementSibling !== timeLine) panel.after(timeLine);
     if (panel.hidden && timeLine.nextElementSibling !== scopeBox) scopeBox.before(timeLine);
     const separate = dash.data('current').data?.length;
@@ -2486,13 +2739,13 @@
     const asof = $('lp-asof');
     asof.className = hours ? 'lp-neg' : '';
     const cutoff = separate && s ? new Date(s.as_of).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '';
-    setText(asof, !s ? '—' : separate ? '历史收益核算截至 ' + cutoff + ' UTC+8' + (hours ? '，已 ' + hours + ' 小时没更新' : '')
+    setText(asof, !s ? '—' : separate ? '历史收益核算截至 ' + cutoff + ' UTC+8' + (hours ? ' · ' + hours + ' 小时没更新' : '')
       : hours ? `数据停在 ${mdHm(s.as_of_cst)}，已 ${hours} 小时没更新，先别按它做决定。` : `数据截至 ${mdHm(s.as_of_cst)}`);
     const time = s?.live_at ? new Date(s.live_at).toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : null;
     const failed = separate || !s || hours ? '' : time ? (liveFailed ? '（最新一次没取到）' : live?.partial ? '（有的池子没取到）' : '') : liveFailed ? '实时价格暂时取不到' : '';
     const note = $('lp-live');
     note.className = failed || dataFailed ? 'lp-live-warn' : '';
-    setText(note, (!s || hours ? '' : time ? ` · 价格实时 ${time}${failed}` : failed ? ` · ${failed}` : '') + (dataFailed ? ' · 刷新没成功，稍后再试' : !separate && s && !hours && noNews && s.as_of === noNews.asOf && Date.now() < noNews.until ? ' · 还没有新数据，大约每 10 分钟更新一次' : ''));
+    setText(note, (!s || hours ? '' : time ? ` · 价格实时 ${time}${failed}` : failed ? ` · ${failed}` : '') + (dataFailed ? ' · 刷新没成功，稍后再试' : !separate && s && !hours && noNews && s.as_of === noNews.asOf && Date.now() < noNews.until ? ' · 还没有新数据，请以核算时间为准' : ''));
     const unpriced = $('warn-unpriced'), u = unpricedWarn(bad);
     unpriced.hidden = !u.text;
     unpriced.classList.toggle('lp-muted', !u.active);
@@ -2520,9 +2773,23 @@
   }
   function drawNumbers(s) {
     const put = (id, text, v) => { const n = $(id); setText(n, text); if (v !== undefined) tone(n, v); };
+    const unavailable = !s || !Number.isFinite(s.pnl_usd) || unpricedWarn(s.unpriced).active;
+    const estimate = !!s?.live_at;
+    const booked = dash.data('summary').data?.find(row => row.scope === s?.scope);
+    put('earn-title', unavailable ? '累计盈亏暂不可用' : estimate ? '按最新报价估算' : '累计盈亏');
+    put('earn-context', unavailable ? '缺少核算数据，无法确认资产总额和收益。' :
+      estimate ? '截至 ' + mdHm(booked.as_of_cst) + ' 的已核算净盈亏 ' + fmtSigned(booked.pnl_usd) :
+      '截至 ' + mdHm(s.as_of_cst) + ' · 含币价涨跌，手续费与奖励已计入');
+    $('earn-stop').hidden = !s?.to_check?.length;
+    put('earn-stop', s?.to_check?.length ? '有交易待核对，以下结果仅供参考' : '');
+    $('earn').classList.toggle('unavailable', unavailable);
+    $('performance-detail').hidden = unavailable;
+    $('exit').hidden = unavailable;
+    $('report-warning').hidden = !s || !(historicalOnly() || staleHours(s));
+    put('report-warning', s && '成本价与池子比较采用 ' + mdHm(s.as_of_cst) + ' 的报表仓位，不能代表当前情况。');
     put('k-earn', s ? fmtUsd(s.earn_total_usd) : '—');
     // Today's interest is not worked out between Beijing midnight and the first hourly update.
-    put('k-earn-sub', !s ? '—' : `昨天 ${fmtUsd(s.yesterday_usd)}${s.today_usd == null ? '' : ` · 今天 ${fmtUsd(s.today_usd)}`}`);
+    put('k-earn-sub', !s ? '—' : `前一日 ${fmtUsd(s.yesterday_usd)}${s.today_usd == null ? '' : ` · 核算日 ${fmtUsd(s.today_usd)}`}`);
     put('k-apr-label', s?.apr_days && s.apr_days < 7 ? `近 ${s.apr_days} 日年化` : '近 7 日年化');
     put('k-apr', s ? fmtRate(s.apr_7d) : '—');
     put('k-apr-sub', !s ? '—' : s.apr_days ? `${s.apr_days} 天赚 ${fmtUsd(s.earn_7d_usd)}` : '还没有完整的一天');

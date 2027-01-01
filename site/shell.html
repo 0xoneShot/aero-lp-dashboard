@@ -344,7 +344,7 @@
 <body>
 <main id="gate" class="gate" hidden>
   <h1 class="gate-title"><img class="gate-logo" src="favicon.svg" alt="" width="28" height="28">Aero LP 收益看板</h1>
-  <p class="gate-note">输入钱包地址，查看它在 Aero 做流动性质押的每日收益和整体盈亏。输入多个地址（用空格、逗号或换行隔开）查看合计。</p>
+  <p class="gate-note">查看 LP 仓位、钱包余额和已核算的历史收益。多个地址用空格、逗号或换行隔开，可切换合计和单个钱包。</p>
   <form id="gate-form" class="gate-form" novalidate>
     <label for="gate-input">钱包地址</label>
     <textarea id="gate-input" rows="3" placeholder="0x…" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
@@ -372,7 +372,7 @@
   <p id="site-req" class="site-req" role="status" aria-live="polite" hidden></p>
 <!-- DASHBOARD -->
 </div>
-<p class="site-foot">数据全部来自 Base、以太坊、OP 和 Arc 链上，大约每 10 分钟自动更新一次。</p>
+<p class="site-foot">支持 Base、以太坊、OP 和 Arc。持仓快照和收益核算分别更新，请留意各自的时间。</p>
 <script>
   (() => {
     const $ = (id) => document.getElementById(id)

@@ -1059,3 +1059,208 @@ test('encrypted full report cannot rewind to an older snapshot or report on refr
   assert.deepEqual(await page.evaluate(()=>dash.current()),[a])
   assert.deepEqual(errors,[])
 })
+
+test('portfolio journey: find exposure, wallet balances and dated earnings on the built page', {timeout:90000}, async t => {
+  const { encryptView, decryptView } = await import('../../lib/views.mjs')
+  const { createHash } = await import('node:crypto')
+  const dir = replay(t, 'late').build(), origin = await serve(t, dir), page = await localPage(t)
+  const html = path.join(dir, 'index.html')
+  fs.writeFileSync(html, fs.readFileSync(html, 'utf8').replace('name="aero-job-key" content=""',
+    'name="aero-job-key" content="' + 'A'.repeat(88) + '"'))
+  const file = path.join(dir, 'data', (await deriveView([a, b])).name + '.json')
+  const original = fs.readFileSync(file, 'utf8')
+  const now = Date.parse('2027-01-03T09:30:00Z')
+  const wallets = ['a','b']
+  const position = (id, inside) => ({
+    id:String(id), staked:inside, manager:'V3', inRange:inside,
+    ...(inside ? {units:'WETH/USDC', spot:1/3084.52, low:1/3400, high:1/2600,
+      amounts:'856.38571 USDC / 0.842729883672142 WETH'} :
+      {units:'USDC/cbBTC', spot:78500, low:68000, high:75700, amounts:'0 cbBTC / 2355.778963 USDC'})
+  })
+  const sample = count => ['Base','Ethereum','OP','Arc'].map((label,i)=>({
+    chain:['base','eth','op','arc'][i], label, number:1000+count, at:now-100000+count*3000+i*9000,
+    hash:'0x'+(1000+count).toString(16).padStart(64,'0'),
+    portfolios:wallets.map((scope,j)=>({
+      scope,partial:i<2,balances:i>1?[]:[(j?'0.025623242':'0.007673191')+' ETH',(j?'120':'235.367389')+' USDC'],
+      positions:i===1?Array.from({length:count},(_,k)=>position(50+k,k%3!==1)).filter((_,k)=>k%2===j):[],
+      coverage:{limited:i<2?[{manager:'CL',checked:2,total:'65'}]:[],unsupported:[]}
+    }))
+  }))
+  async function publish(rows,body=original) {
+    const history = createHash('sha256').update(body).digest('hex')
+    const snap = await encryptView([a,b],{current:rows,history,revision:2})
+    fs.writeFileSync(file, JSON.stringify({...JSON.parse(body),snapshot:JSON.parse(snap.body)}))
+  }
+  const stage=process.env.AERO_UX_CAPTURE
+  async function shot(label,fullPage=true){
+    if(!['before','after'].includes(stage))return
+    fs.mkdirSync('scratch/'+stage,{recursive:true})
+    await page.screenshot({path:'scratch/'+stage+'/'+label+'.png',fullPage})
+  }
+  const errors=[],requests=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  await page.context().route('**/*',r=>{
+    const url=new URL(r.request().url())
+    if(url.origin!==origin){errors.push('unexpected outbound request');return r.abort()}
+    if(url.pathname.startsWith('/data/'))requests.push(url.pathname)
+    return r.continue()
+  })
+  await page.clock.install({time:new Date(now)})
+  await publish(sample(2))
+  await page.goto(origin)
+  const at=s=>page.locator(s)
+  await at('#gate-input').fill([a,b].join('\n'))
+  await at('#gate-go').click()
+  await at('.snap-position').first().waitFor()
+  const fits=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  for(const [width,colorScheme] of [[390,'light'],[1280,'dark'],[390,'dark'],[1280,'light']]){
+    await page.setViewportSize({width,height:width===390?844:900})
+    await page.emulateMedia({colorScheme})
+    await page.waitForTimeout(200)
+    await fits()
+    await shot(width+'-'+colorScheme)
+    await shot(width+'-'+colorScheme+'-first',false)
+  }
+  // Run the same synthetic deployment against the parent for visual comparison.
+  if(stage==='before'){
+    assert.equal(await at('#portfolio-nav').count(),0,'before capture requires the parent dashboard and shell')
+    await page.clock.fastForward(21*60000)
+    await at('.snap-overview').filter({hasText:'持仓快照已过期'}).waitFor()
+    for(const width of [390,1280])for(const colorScheme of ['light','dark']){
+      await page.setViewportSize({width,height:width===390?844:900})
+      await page.emulateMedia({colorScheme})
+      await fits()
+      await shot(width+'-'+colorScheme+'-expired',false)
+    }
+    return
+  }
+  const jump = async name => {
+    const button = at('#portfolio-nav button[data-jump="'+name+'"]').first()
+    await button.click()
+    assert.equal(await button.getAttribute('aria-current'),'location')
+    if (name==='top') assert.equal(await page.evaluate(()=>scrollY),0)
+    else assert.ok(await at('#'+name).evaluate(e=>e.getBoundingClientRect().top>=44 && e.getBoundingClientRect().top<innerHeight))
+  }
+  const scope = label => at('.lp-scope button').filter({hasText:label}).click()
+  const refresh = async () => {
+    await at('#lp-refresh').click()
+    await at('#lp-refresh:enabled').waitFor()
+  }
+  const cards=at('.snap-position:visible')
+  const snapshotReads=requests.length
+  for(const width of [390,1280]){
+    await page.setViewportSize({width,height:width===390?844:900})
+    await page.emulateMedia({colorScheme:width===390?'light':'dark'})
+    assert.ok(await cards.last().evaluate(e=>e.getBoundingClientRect().bottom<innerHeight))
+    await at('#risk-only').click()
+    assert.equal(await cards.count(),1)
+    assert.match(await cards.innerText(),/cbBTC.*USDC/)
+    await at('#risk-only').click()
+    await scope('Alpha')
+    assert.equal(await cards.count(),1)
+    assert.match(await cards.innerText(),/3,084.52 USDC \/ WETH/)
+    assert.doesNotMatch(await at('#lp-current').textContent(),/Beta|cbBTC/)
+    await at('.snap-heading .snap-part').click()
+    assert.ok(await at('#balances').evaluate(e=>e.getBoundingClientRect().top>=44 && e.getBoundingClientRect().top<innerHeight))
+    const eth=at('.snap-chains details').nth(1)
+    await eth.locator('summary').click()
+    assert.match(await eth.innerText(),/0.007673191 ETH/)
+    assert.doesNotMatch(await eth.innerText(),/120 USDC/)
+    await fits()
+    await shot(width+'-balances',false)
+    await jump('top')
+    await scope('Beta')
+    assert.equal(await cards.count(),1)
+    assert.match(await cards.innerText(),/区间外/)
+    await scope('合计')
+    await at('.jump-history').click()
+    assert.ok(await at('#lp-asof').evaluate(e=>e.getBoundingClientRect().top>=44 && e.getBoundingClientRect().top<innerHeight))
+    assert.match(await at('#lp-asof').innerText(),/2027.1.2.*12:00:01.*没更新/)
+    assert.equal(await at('#k-pnl').innerText(),'+$7.00')
+    assert.equal(await at('#k-hodl').isVisible(),false)
+    await at('#benchmarks summary').click()
+    assert.ok(await at('#k-hodl').isVisible())
+    await fits()
+    await shot(width+'-history',false)
+    await at('#benchmarks summary').click()
+    if(width===390){
+      assert.ok(await at('#booked-body').isHidden())
+      await at('#booked-toggle').click()
+      assert.match(await at('#booked-body').innerText(),/Beta · 核算时没有 LP 仓位/)
+      await at('#booked-toggle').click()
+    }
+    await at('#f-earn > summary').click()
+    await at('#pnl-bench [data-bench="eth"]').click()
+    await at('#pnl-chart svg').waitFor()
+    await fits()
+    await at('#pnl-bench [data-bench="usdc"]').click()
+    await at('#f-earn > summary').click()
+    await jump('tools')
+    await jump('top')
+    await jump('history')
+    await at('#portfolio-nav .back-top').click()
+    assert.equal(await page.evaluate(()=>scrollY),0)
+  }
+  assert.equal(requests.length,snapshotReads)
+  await refresh()
+  assert.match(await at('#read-notice').innerText(),/暂无新发布/)
+  await page.clock.fastForward(21*60000)
+  await at('.snap-overview').filter({hasText:'请勿据此做当前决策'}).waitFor()
+  assert.equal((await at('#lp-current').innerText()).match(/已过期/g)?.length,1)
+  assert.match(await at('.snap-clock').innerText(),/上次快照 01\/03 17:28:26/)
+  assert.equal(await at('#risk-only').count(),0)
+  assert.deepEqual(await cards.locator('.snap-state').allTextContents(),['当时区间内','当时区间外'])
+  for(const width of [390,1280])for(const colorScheme of ['light','dark']){
+    await page.setViewportSize({width,height:width===390?844:900})
+    await page.emulateMedia({colorScheme})
+    await fits()
+    await shot(width+'-'+colorScheme+'-expired',false)
+  }
+  const newer = count => sample(count).map(row=>({...row,at:row.at+21*60000}))
+  await publish(newer(12))
+  await refresh()
+  assert.equal(await cards.count(),12)
+  await at('#risk-only').click()
+  assert.equal(await cards.count(),4)
+  await page.setViewportSize({width:390,height:844})
+  await fits()
+  await shot('390-filter')
+  await jump('history')
+  await jump('top')
+  await at('#risk-only').click()
+  await jump('balances')
+  await jump('top')
+  const empty = newer(13)
+  for(const row of empty)for(const p of row.portfolios)p.positions=[]
+  const seed = await decryptView([a,b],original)
+  for(const row of seed.summary)row.unpriced=[{symbol:'TEST',held:true}]
+  await publish(empty,(await encryptView([a,b],seed)).body)
+  await refresh()
+  assert.match(await at('.empty-state').innerText(),/无法确认是否空仓/)
+  assert.equal(await at('#k-invested').isVisible(),false)
+  assert.equal(await at('#k-pnl').isVisible(),false)
+  assert.equal(await at('#performance-detail').isVisible(),false)
+  assert.match(await at('#earn-title').innerText(),/暂不可用/)
+  await fits()
+  await shot('390-unpriced')
+  const knownEmpty=newer(14)
+  for(const row of knownEmpty)for(const p of row.portfolios){
+    p.positions=[]
+    p.partial=false
+    p.coverage={limited:[],unsupported:[]}
+  }
+  const restored=await decryptView([a,b],original)
+  for(const row of restored.summary){
+    row.as_of='2027-01-03T09:40:00.000Z'
+    row.as_of_cst='2027-01-03 17:40'
+  }
+  await publish(knownEmpty,(await encryptView([a,b],restored)).body)
+  await refresh()
+  assert.match(await at('.empty-state').innerText(),/没有活跃的 LP 仓位/)
+  assert.doesNotMatch(await at('.snap-overview').innerText(),/暂未更新|无法确认|部分覆盖/)
+  assert.equal(await at('#k-pnl').innerText(),'+$7.00')
+  assert.ok(await at('#k-pnl').isVisible())
+  await shot('390-empty')
+  await fits()
+  assert.deepEqual(errors,[])
+})
