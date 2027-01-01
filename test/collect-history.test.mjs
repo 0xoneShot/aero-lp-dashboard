@@ -304,3 +304,38 @@ test('retry waits and repeated reads stay inside the original shared deadline an
     assert.equal(issued, 1)
   }
 })
+
+test('four chains with colliding IDs share only the budget, never pages or block identity', async () => {
+  const shared = collectReadBudget()
+  let reads = 0
+  for (const id of [8453, 1, 10, 5042]) {
+    // Two positions per chain, same heights, distinct transactions. Both
+    // burn after settlement, so empty pages through the cutoff still count.
+    const { source, archive, requests, event, rows } = fixture({ through: 1_200_099, burned: true })
+    source.chain.id = id
+    source.read = fn => { reads++; return shared(fn) }
+    for (const tx of Object.values(source.receipts)) {
+      const copy = structuredClone(tx)
+      copy.index += 5
+      copy.hash = hex(copy.block * 10 + copy.index)
+      for (const l of copy.logs) {
+        l.logIndex += 50
+        l.topics[l.topics.length - 1] = hex(10)
+        archive.push({ ...l, transactionHash: copy.hash, transactionIndex: hex(copy.index), logIndex: hex(l.logIndex),
+          blockNumber: hex(copy.block), blockHash: hex(copy.block), removed: false })
+      }
+      source.receipts[copy.hash] = copy
+    }
+    for (const l of archive) l.blockHash = hex(id * 1000 + Number(l.blockNumber))
+    source.owedAt.set(npm + ':10', rows)
+    const verify = collectHistory(source)
+    for (const tokenId of ['9', '10']) {
+      const receipt = source.receipts[hex(tokenId === '9' ? 1023 : 1028)]
+      const item = x => ({ ...x, tokenId })
+      await verify({ receipt, tokenId, owner, pair, event: { fees: event.fees.map(item), owed: event.owed.map(item) } })
+    }
+    assert.equal(requests.length, 48)
+    assert.deepEqual(requests.slice(-2), [[1_150_100, 1_200_099], [1_150_100, 1_200_099]])
+  }
+  assert.equal(reads, 240)
+})

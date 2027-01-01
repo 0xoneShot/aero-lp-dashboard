@@ -25,7 +25,15 @@ globalThis.fetch = async (url, init) => {
     hit((process.env.AERO_FRESH ? 'fresh-' : 'safe-') + scenario + '-pool-check')
     if (variant === 'unavailable') throw Error('synthetic evidence unavailable')
   }
-  if (filter.address === npm) {
+  if (ranges && filter.address === npm) {
+    const ids = [filter.topics.at(-1)].flat()
+    assert.ok(ids.length <= 8 && new Set(ids).size === ids.length && ids.every(id => idsExpected.includes(id)))
+    const refused = scenario !== 'range-wide' && through - from >= 1000
+    pages.push([filter.topics[0] === TOPIC.Transfer ? 'transfer' : 'change', from, through, ids.map(Number), refused])
+    fs.writeFileSync(process.env.AERO_FRESH ? 'fresh-pages.json' : 'safe-pages.json', JSON.stringify(pages))
+    if (scenario === 'range-down' && ids.length > 1) throw Error('synthetic index unavailable')
+    if (refused) return new Response('', { status: 502 })
+  } else if (filter.address === npm && !process.env.SEED) {
     assert.ok(collect && from >= mint.block && through <= base && through - from < 1000)
     const type = filter.topics[3] === hex(1) ? 'transfers' : 'positions'
     assert.equal(filter.topics[type === 'transfers' ? 3 : 1], hex(1))
@@ -48,6 +56,16 @@ globalThis.fetch = async (url, init) => {
       .map((l) => ({ ...l, transactionHash: r.hash, transactionIndex: '0x' + r.index.toString(16),
         logIndex: '0x' + l.logIndex.toString(16), removed: false, blockHash: hex(r.block + 1),
         blockNumber: '0x' + r.block.toString(16) })))
+  if (scenario === 'range-tail' && filter.address === npm && filter.topics.at(-1) === hex(9) && through >= base - 17) result.length = 0
+  if (ranges && filter.address === npm) {
+    const i = result.findIndex(l => l.topics[1] === hex(6) && l.topics[0] === TOPIC.IncreaseLiquidityV3)
+    if (i >= 0) {
+      if (scenario === 'range-missing') result.splice(i, 1)
+      if (scenario === 'range-duplicate') result.push(result[i])
+      if (scenario === 'range-fork') result[i].blockHash = hex(55)
+      if (scenario === 'range-alien') result[i].topics = [TOPIC.IncreaseLiquidityV3, hex(9)]
+    }
+  }
   if (result.length) hit('logs')
   return Response.json({ id: 1, jsonrpc: '2.0', result })
 }
@@ -85,8 +103,10 @@ const npm = Object.keys(CHAINS.base.npms)[0]
 const gauge = '0x' + 'f'.repeat(40)
 const staked = scenario === 'accrued'
 const rawSwap = /^scan-(in|out|split)-(in|out)$/.exec(scenario)
-const collect = scenario.startsWith('direct-collect')
-const raw = Boolean(rawSwap || collect)
+const ranges = scenario.startsWith('range-')
+const pages = []
+const collect = ranges || scenario.startsWith('direct-collect')
+const raw = Boolean(rawSwap || (collect && !ranges))
 const swaps = rawSwap || ['swap', 'mixed-swap', 'mixed-dust', 'routed-swap'].includes(scenario)
 const noTx = scenario === 'quiet' || scenario === 'empty'
 const token = (chain, symbol) => Object.keys(chain.tokens).find((k) => chain.tokens[k].symbol === symbol)
@@ -95,6 +115,8 @@ const wbtc = token(CHAINS.base, 'WBTC'), wbtcFeed = CHAINS.base.tokens[wbtc].pri
 const across = (c) => Object.keys(c.bridges).find((addr) => c.bridges[addr] === 'Across')
 const word = (v) => BigInt(v).toString(16).padStart(64, '0')
 const hex = (...vs) => '0x' + vs.map(word).join('')
+const segmented = scenario.startsWith('range-segments')
+const idsExpected = ranges ? Array.from({ length: segmented ? 17 : 9 }, (_, i) => hex(i + 1)) : []
 const send = (address, from, to, amount) => ({ address, topics: [TOPIC.Transfer, hex(from), hex(to)], data: hex(amount) })
 // Normal: $500 in USDC above [-204000, -202000]. WBTC: one coin below
 // [64000, 66000], L = ceil(1e8 / (1.0001**-32000 - 1.0001**-33000)).
@@ -134,7 +156,7 @@ const destination = self ? a : b
 const operator = ['delegate', 'hidden', 'delegate-truncated'].includes(variant)
 const metarouter = '0x0fef9e88a7b76bcdbf451780c6774fe32965ee98'
 const router = batch ? metarouter : '0x' + '91'.repeat(20)
-const feesOnly = scenario === 'direct-collect-fees' || ['fees', 'batch-fees'].includes(variant) || opening || adding
+const feesOnly = ranges || scenario === 'direct-collect-fees' || ['fees', 'batch-fees'].includes(variant) || opening || adding
 const truncated = scenario === 'direct-collect-truncated'
 const partialClaim = ['batch-partial', 'batch-cap'].includes(variant) || ['direct-collect-partial', 'direct-collect-short', 'direct-collect-short-fees', 'direct-collect-falling-debt'].includes(scenario)
 const split = truncated || variant === 'split' || ['direct-collect-split', 'direct-collect-missed-decrease', 'direct-collect-bad-liquidity'].includes(scenario)
@@ -300,13 +322,23 @@ const moved = tx(base - 35, sender, npm, [
   { address: npm, topics: [TOPIC.Transfer, hex(a), hex(b), hex(1)], data: '0x' },
 ])
 // A separate swap in the same block changes the pool, never the payer or router.
-const other = { block: trade?.block, index: 1,
+const other = { block: trade?.block, index: 1, status: 'success', from: sender, to: pool,
   hash: hex(8888), logs: [{ ...send(USDC, pool, sender, 3_000000n), logIndex: 128 }] }
 const archive = [...(opening ? [] : [mint]), ...(split && scenario !== 'direct-collect-bad-liquidity' ? [earlier] : []),
   ...(scenario === 'direct-collect-wrong-owner' ? [moved] : []), ...(raw ? [trade] : []), ...(refund && variant !== 'batch-refund-pool-gap' ? [other] : []),
   ...(variant === 'batch-refund-other-holder' ? [{ ...other, logs: [
     { address: npm, topics: [TOPIC.Transfer, hex(gauge), hex(dust), hex(1)], data: '0x', logIndex: 129 },
   ] }] : [])]
+
+// Stagger mints across a page boundary. The nine direct collections
+// each pay the second wallet $7 and leave the original $500 LP intact.
+if (ranges) {
+  const copy = (r, block, id) => tx(block, a, npm, r.logs.map(l => l.address !== npm ? l :
+    { ...l, topics: [...l.topics.slice(0, -1), id] }))
+  archive.splice(0, archive.length, ...idsExpected.flatMap((id, i) =>
+    [copy(mint, base - 21500 + 140 * i, id), copy(trade, base - 25 + i, id)]))
+  for (const r of archive) r.ts = time.base(r.block)
+}
 
 if (process.env.SEED) {
   fs.mkdirSync('data/cache', { recursive: true })
@@ -320,7 +352,8 @@ if (process.env.SEED) {
   }
   for (const c of Object.values(CHAINS)) {
     const txs = []
-    if (c.key === 'base' && !noTx) {
+    if (c.key === 'base' && ranges) txs.push(...archive)
+    else if (c.key === 'base' && !noTx) {
       if (scenario !== 'omit-deposit' && !mixedLp) txs.push(tx(base - 100, sender, USDC, [send(USDC, sender, a, 200_000000)]))
       if (scenario === 'withdraw') txs.push(tx(base - 25, a, USDC, [send(USDC, a, sender, 125_000000)]))
       if (scenario === 'unpriced-fill') txs.push(tx(base - 25, a, pool, [
@@ -387,7 +420,7 @@ for (const c of Object.values(CHAINS)) {
       }
       let ts = time[k](n)
       if (scenario === 'stale' && k === 'eth' && n === tip.eth) { hit('stale'); ts -= 300 }
-      return { number: BigInt(n), hash: hex(n + 1), timestamp: BigInt(ts), transactions: raw && k === 'base' && n === trade.block ? [trade] : [] }
+      return { number: BigInt(n), hash: hex(n + 1), timestamp: BigInt(ts), transactions: ranges && k === 'base' ? archive.filter(t => t.block === n).map(t => t.hash) : raw && k === 'base' && n === trade.block ? [trade] : [] }
     },
     async getTransactionCount({ address, blockNumber }) {
       return k === 'base' && address === a ? (raw && !operator && blockNumber >= trade.block ? 2 : 1) : 0
@@ -406,6 +439,12 @@ for (const c of Object.values(CHAINS)) {
       return { from: trade.from, to: trade.to, input, value: 0n }
     },
     async getTransactionReceipt({ hash }) {
+      if (ranges && k === 'base') {
+        const r = archive.find(t => t.hash === hash)
+        const identity = { transactionHash: hash, transactionIndex: r.index, blockHash: hex(r.block + 1), blockNumber: BigInt(r.block) }
+        return { ...identity, from: r.from, to: r.to, status: 'success', gasUsed: 0n, effectiveGasPrice: 1n,
+          logs: r.logs.map(l => ({ ...structuredClone(l), ...identity, removed: false })) }
+      }
       assert.equal(hash, trade.hash)
       hit(process.env.AERO_FRESH ? 'fresh-receipt' : 'safe-receipt')
       // The independent index still contains both Collect events.
@@ -452,6 +491,12 @@ for (const c of Object.values(CHAINS)) {
         case 'pool': return pool
         case 'gauge': return variant === 'batch-refund-impostor' ? dust : gauge
         case 'balanceOf':
+          if (ranges && k === 'base' && address === USDC) {
+            const done = archive.filter(r => r.block <= n && r.logs.some(l => l.topics[0] === TOPIC.Collect)).length
+            const opened = archive.filter(r => r.block <= n && r.logs.some(l => l.topics[0] === TOPIC.IncreaseLiquidityV3)).length
+            if (args[0] === a) return BigInt((segmented ? 9000 : 5000) - opened * 500) * 1000000n
+            if (args[0] === b) return BigInt(done * 7) * 1000000n
+          }
           if (refund && k === 'base') {
             if (args[0] === router) return variant === 'batch-refund-dust' && n < trade.block ? 1n : 0n
             if (args[0] === pool) return n < trade.block ? 0n : address === WETH ? token0In : funding - 3_000000n
@@ -493,6 +538,7 @@ for (const c of Object.values(CHAINS)) {
         case 'symbol': return 'UNKNOWN'
         case 'allPoolsLength': return 0n
         case 'ownerOf':
+          if (scenario === 'range-owner' && args[0] === 6n && n === base - 21) return b
           if (terminal && n >= trade.block) throw Error('burned')
           if (collect && n === trade.block - 1) hit('owner-before')
           if (collect && n === trade.block) hit('owner-after')
@@ -561,3 +607,6 @@ if (process.env.SEED && ['opening', 'recovered'].includes(scenario)) {
   assert.equal((await pricesAt(56014926))[BTC_FEED], null)
   await savePrices(56014926)
 }
+
+// Synthetic source only. The offline player never imports this module.
+export { archive, npm, pool, gauge, router, opUsd, base }

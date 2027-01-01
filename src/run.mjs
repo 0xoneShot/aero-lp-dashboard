@@ -485,6 +485,7 @@ for (const w of WALLETS) {
   check(CHAINS.base, state, snaps[w.key], balanceBlocks)
   for (const x of Object.values(ext)) check(x.chain, x.state, x.snaps[w.key], [x.chain.scanFromBlock, ...x.at.values()])
 }
+const collections = []
 const readCollect = collectReadBudget()
 for (const chain of Object.values(CHAINS)) {
   const receipts = stateFor(chain.key === 'base' ? state : ext[chain.key].state, BASE_READY).txs
@@ -496,7 +497,13 @@ for (const chain of Object.values(CHAINS)) {
     client: clientOf(chain), read: readCollect, owedAt: owedBooks[chain.key].owedAt,
     logRequest: (filter, ms, fallback) => rawRpc((fallback && urls[1]) || urls[0], 'eth_getLogs', [filter], ms),
   }
-  await linkDirectCollects({ chain, wallets: BASE_READY, ledger, receipts, pairOf, overrides, evidence })
+  collections.push({ chain, wallets: BASE_READY, ledger, receipts, pairOf, overrides, evidence })
+}
+if (process.env.AERO_HOURLY_HISTORY === '1') {
+  const { settleHourly } = await import('../lib/hourly-history.mjs')
+  await settleHourly(collections, { heads, cutoff, fresh: FRESH }, linkDirectCollects)
+} else {
+  for (const input of collections) await linkDirectCollects(input)
 }
 // One snapshot per wallet and moment for every chain: another chain's balances (its native ETH adding
 // to ETH) and positions join Base's, each position keeping its chain and that chain's block; `parts`
