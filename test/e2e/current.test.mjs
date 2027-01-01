@@ -112,7 +112,7 @@ test('quick staging uses both sealed inventories, retains requested views and re
     assert.equal(JSON.stringify(legacy),fs.readFileSync(file('prior/data/'+f),'utf8'))
     if (snapshot) currentCount++
   }
-  assert.equal(currentCount,3)
+  assert.equal(currentCount,5)
   const {deriveView}=await import('../../lib/views.mjs')
   const set=wallets.map(w=>w.address)
   const {name}=await deriveView(set)
@@ -120,6 +120,16 @@ test('quick staging uses both sealed inventories, retains requested views and re
   const {current}=await decryptView(set,JSON.stringify(snapshot))
   assert.deepEqual(current.map(r=>r.chain),['base','eth','op','arc'])
   assert.ok(current.every(r=>r.portfolios.length===2))
+  const extra=store.extras[0]
+  for (const members of [[extra],[wallets[1],extra]]) {
+    const addresses=members.map(w=>w.address)
+    const n=(await deriveView(addresses)).name
+    const entry=JSON.parse(fs.readFileSync(file('public/data/'+n+'.json')))
+    const view=await decryptView(addresses,JSON.stringify(entry.snapshot))
+    assert.deepEqual(view.current.map(r=>r.chain),['base','eth','op','arc'])
+    for (const r of view.current) assert.deepEqual(r.portfolios.map(p=>p.scope), members.map(w=>w.key))
+  }
+  assert.equal(fs.readFileSync(file('calls'),'utf8').split('eth_getBalance').length-1,12)
   fs.renameSync(file('public'),file('fast'))
   run('current',0,{SLOW:'1'})
   const attempts = fs.readFileSync(file('attempts'),'utf8').trim().split('\n').map(s=>JSON.parse(s))

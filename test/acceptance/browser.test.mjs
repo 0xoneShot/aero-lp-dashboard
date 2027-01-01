@@ -407,7 +407,7 @@ test('independent snapshot after HISTORY failure, historical encrypted views unc
   const origin = await serve(t, site), page = await localPage(t)
   await page.context().route('**/*', r => new URL(r.request().url()).origin === origin ? r.continue() : r.fulfill({ json: [] }))
   const now = () => Date.parse('2027-01-02T07:01:00Z')
-  await page.clock.setFixedTime(new Date(now()))
+  await page.clock.install({ time: new Date(now()) })
   await page.goto(origin)
   await page.locator('#gate-input').fill([a, b].join('\n'))
   await page.locator('#gate-go').click()
@@ -482,11 +482,44 @@ test('independent snapshot after HISTORY failure, historical encrypted views unc
     assert.ok(!read(staged).includes('98765 USDC'))
     if (set.includes(a)) assert.equal(current[0].portfolios[0].positions[0].amounts, '4.987272 AAA / 4.987272 USDC')
   }
+  // Migration: B is the only configured wallet, A was added on the page.
+  // The old quick publisher attached a snapshot to B only, never to A or B+A.
+  const fileOf = async addresses => (await deriveView(addresses)).name + '.json'
+  const extraFile = await fileOf([a]), baseFile = await fileOf([b]), combinedFile = await fileOf([a,b])
+  const oldBase = from(staged, async bytes => {
+    const body = JSON.parse(bytes)
+    const {current, history} = await decryptView([b], JSON.stringify(body.snapshot))
+    body.snapshot = JSON.parse((await encryptView([b], {history, current})).body)
+    return Buffer.from(JSON.stringify(body))
+  })
+  const legacy = (url, init) => (url.endsWith(baseFile) ? oldBase : from(site))(url, init)
+  const requested = { ...args, wallets: [wallets[1]], otherViews: [[wallets[0]], [wallets[1], wallets[0]]] }
+  const reads = []
+  const migrated = await stageCurrent({ ...requested, fetchView: legacy, clientOf(c) {
+    const client = clientOf(c), balance = client.getBalance
+    client.getBalance = q => { reads.push(q.address); return balance(q) }
+    return client
+  } })
+  const get = (dir, file) => fs.readFileSync(path.join(dir, 'data', file), 'utf8')
+  for (const [file, set] of [[baseFile, [b]], [extraFile, [a]], [combinedFile, [b,a]]]) {
+    const {snapshot, ...history} = JSON.parse(get(migrated, file))
+    assert.equal(JSON.stringify(history), get(site, file))
+    assert.ok(snapshot, 'current snapshot missing in ' + (file === combinedFile ? 'requested group' : 'single'))
+    const {current} = await decryptView(set, JSON.stringify(snapshot))
+    assert.deepEqual(current[0].portfolios.map(p => p.scope), set.map(x => x[2]))
+  }
+  assert.deepEqual(reads, [b,a])
+  const again = (fetchView, fault) => stageCurrent({ ...requested, fetchView, clientOf: c => clientOf(c, fault) })
+  await again(from(migrated), '')
+  for (const fault of ['changed','silent','slot0']) await assert.rejects(again(from(migrated), fault))
+  for (const absent of [[combinedFile], [extraFile], [combinedFile, extraFile]]) {
+    await assert.rejects(again((url, init) => from(absent.includes(path.basename(url)) ? site : migrated)(url, init), ''))
+  }
   // A subsequent publication uses the original URL and active account.
   await page.context().route(origin + '/data/*.json', r => r.fulfill({
-    contentType: 'application/json', body: fs.readFileSync(path.join(staged, new URL(r.request().url()).pathname)),
+    contentType: 'application/json', body: fs.readFileSync(path.join(migrated, new URL(r.request().url()).pathname)),
   }))
-  await page.locator('#lp-refresh').click()
+  await page.clock.fastForward(181000)
   await panel.waitFor()
   for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 900 })
@@ -498,11 +531,24 @@ test('independent snapshot after HISTORY failure, historical encrypted views unc
     assert.equal(await page.locator('#k-invested').innerText(), '现值 $3,698，投入 $3,693')
     assert.match(await page.locator('#lp-asof.lp-neg').innerText(), /没更新/)
   }
+  await page.locator('.lp-scope button').filter({ hasText: 'Alpha' }).click()
+  assert.match(await panel.innerText(), /98765 USDC/)
+  assert.doesNotMatch(await panel.innerText(), /321 USDC/)
   await page.locator('.lp-scope button').filter({ hasText: 'Beta' }).click()
   assert.doesNotMatch(await panel.innerText(), /98765|质押/)
   assert.match(await panel.innerText(), /321 USDC/)
-  await page.clock.setFixedTime(new Date(now() + 3600000))
+  for (const [list, yes, no] of [[[a], /#2 质押/, /321 USDC/], [[b], /321 USDC/, /98765/], [[a,b], /#2 质押/, /快照已过期/]]) {
+    await page.locator('#site-switch').click()
+    await page.locator('#gate-input').fill(list.join('\n'))
+    await page.locator('#gate-go').click()
+    await panel.waitFor()
+    assert.match(await panel.innerText(), yes)
+    assert.doesNotMatch(await panel.innerText(), no)
+  }
+  await page.locator('.lp-scope button').filter({ hasText: 'Beta' }).click()
+  await page.clock.fastForward(3600000)
   await page.locator('#lp-refresh').click()
+  await page.locator('#lp-refresh:enabled').waitFor()
   await panel.filter({ hasText: '快照已过期' }).waitFor()
   for (const fault of ['absent', 'slot0', 'late', 'bad-tick', 'wrong-owner', 'reorg']) {
     await assert.rejects(currentChain(chain, clientOf(chain, fault), wallets, new Map(), now))

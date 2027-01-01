@@ -22,12 +22,15 @@ async function existing(fetchView, file, addresses) {
   const history = createHash('sha256').update(legacy).digest('hex')
   const view = await decryptView(addresses, legacy)
   need(!view.current && Array.isArray(view.summary) && Array.isArray(view.daily) && view.daily.length)
+  let revision = 0
   if (snapshot !== undefined) {
     const prior = await decryptView(addresses, JSON.stringify(snapshot))
     need(prior.history === history && Array.isArray(prior.current))
+    need(prior.revision === undefined || prior.revision === 2)
+    revision = prior.revision ?? 1
     view.current = prior.current
   }
-  return { view, v, iv, ct, history }
+  return { view, v, iv, ct, history, revision }
 }
 export async function stageCurrent({ work, fetchView, jobPublic, wallets, otherViews = [], chains, clientOf, now = Date.now }) {
   need(typeof jobPublic === 'string' && (!jobPublic || /^B[A-Za-z0-9+/]{86}=$/.test(jobPublic)))
@@ -37,8 +40,16 @@ export async function stageCurrent({ work, fetchView, jobPublic, wallets, otherV
   const hints = new Map(), views = []
   const sets = wallets.map(w => [w])
   if (wallets.length > 1) sets.push(wallets)
-  const active = sets.length
+  const baseCount = sets.length
   sets.push(...otherViews)
+  // Only a verified singleton can supply an account. Groups are projections,
+  // never new sources or an instruction to track additional wallets.
+  const accounts = sets.filter(set => set.length === 1).map(([w]) => w)
+  const byKey = new Map(accounts.map(w => [w.key, w.address]))
+  need(byKey.size === accounts.length && !byKey.has('total') &&
+    new Set(accounts.map(w => w.address.toLowerCase())).size === accounts.length)
+  for (const set of sets) need(new Set(set.map(w => w.key)).size === set.length &&
+    set.every(w => byKey.get(w.key) === w.address))
   let asOf
   for (const set of sets) {
     const addresses = set.map(w => w.address)
@@ -57,17 +68,21 @@ export async function stageCurrent({ work, fetchView, jobPublic, wallets, otherV
     for (const w of set) {
       const row = view.summary.find(s => s.scope === w.key)
       need(row && Number.isFinite(Date.parse(row.as_of)))
-      if (views.length < active && set.length === 1) hints.set(w.key, row.curve?.positions ?? [])
+      if (set.length === 1) hints.set(w.key, row.curve?.positions ?? [])
     }
     views.push({ addresses, file, view, set, old })
   }
   // All individual and combined views must describe the same prior batch.
   // Never discard a known stake by selecting a less complete copy.
-  const batch = views.slice(0, active)
-  const prior = batch.map(x => x.view.current)
+  // Accept exactly a full historical build, the old base-only snapshot
+  // layout, or the new all-views layout. Reject omissions in a new batch.
+  const revision = views[0].old.revision
   const proofs = new Map()
-  if (prior.some(Boolean)) {
-    for (const { view, set } of batch) {
+  for (const [i, entry] of views.entries()) {
+    need(entry.old.revision === (revision === 1 && i >= baseCount ? 0 : revision))
+  }
+  if (revision) {
+    for (const { view, set } of views.filter(x => x.old.revision)) {
       need(view.current?.length === chains.length)
       for (const [i, row] of view.current.entries()) {
         need(row.chain === chains[i].key && row.portfolios.length === set.length)
@@ -85,28 +100,24 @@ export async function stageCurrent({ work, fetchView, jobPublic, wallets, otherV
   const readings = []
   for (const c of chains) {
     const proof = proofs.get(c.key)
-    const previous = proof && wallets.map(w => proof.portfolios.get(w.key))
-    const next = await currentChain(c, clientOf(c), wallets, hints, now, previous)
+    const previous = proof && [...proof.portfolios.values()]
+    const next = await currentChain(c, clientOf(c), accounts, hints, now, previous)
     if (proof && next.number === proof.number) {
-      need(next.hash === proof.hash && next.at === proof.at && JSON.stringify(next.portfolios) === JSON.stringify(previous))
+      need(next.hash === proof.hash && next.at === proof.at)
+      for (const p of previous) need(JSON.stringify(next.portfolios.find(x => x.scope === p.scope)) === JSON.stringify(p))
     }
     readings.push(next)
   }
   const updates = new Map()
   for (const { addresses, file, view, set, old: { v, iv, ct, history } } of views) {
-    if (updates.size >= active) {
-      need(!view.current)
-      updates.set(file, JSON.stringify({ v, iv, ct }))
-      continue
-    }
     const cutoff = Math.max(...view.summary.map(s => Date.parse(s.as_of)))
     for (const old of view.current ?? []) {
       const next = readings.find(r => r.chain === old.chain)
       need(next && next.at >= old.at && next.number >= old.number && (next.number !== old.number || next.hash === old.hash))
     }
     need(readings.every(r => r.at > cutoff))
-    view.current = readings.map(r => ({ ...r, portfolios: r.portfolios.filter(p => set.some(w => w.key === p.scope)) }))
-    const snapshot = JSON.parse((await encryptView(addresses, { history, current: view.current })).body)
+    view.current = readings.map(r => ({ ...r, portfolios: set.map(w => r.portfolios.find(p => p.scope === w.key)) }))
+    const snapshot = JSON.parse((await encryptView(addresses, { revision: 2, history, current: view.current })).body)
     updates.set(file, JSON.stringify({ v, iv, ct, snapshot }))
   }
   // Return a fresh local staging directory only after every view succeeds.
