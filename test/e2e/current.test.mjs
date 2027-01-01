@@ -16,7 +16,8 @@ net.Socket.prototype.connect = () => process.exit(92)
 const chains = new Map([['https://mainnet.base.org',8453],['https://rpc.mevblocker.io',1],
   ['https://mainnet.optimism.io',10],['https://rpc.mainnet.arc.io',5042]])
 const hex = n => '0x' + n.toString(16)
-const start = Math.floor(Date.now()/1000)
+const start = Number(process.env.START) || Math.floor(Date.now()/1000)
+if (process.env.SLOW) chains.set('https://eth.drpc.org',1)
 globalThis.fetch = async (url, opts) => {
   if (opts.redirect !== 'error' || opts.credentials !== 'omit') process.exit(93)
   const base = 'https://0xoneshot.github.io/aero-lp-dashboard/data/'
@@ -27,6 +28,16 @@ globalThis.fetch = async (url, opts) => {
   if (!chains.has(url)) process.exit(94)
   const q = JSON.parse(opts.body)
   fs.appendFileSync('calls',q.method+'\\n')
+  if (process.env.SLOW && chains.get(url)===1) {
+    fs.appendFileSync('attempts',JSON.stringify([url,q.method,q.params])+'\\n')
+    if (url==='https://rpc.mevblocker.io' && q.method==='eth_getBalance') {
+      await new Promise((resolve,reject)=>{
+        const timer=setTimeout(resolve,12000)
+        opts.signal.addEventListener('abort',()=>{clearTimeout(timer);reject(opts.signal.reason)})
+      })
+      process.exit(95)
+    }
+  }
   if (process.env.FAIL) return new Response(null,{status:429})
   const n = Number(q.params[0])
   const block = Number.isInteger(n) ? n : 1234567
@@ -91,6 +102,7 @@ test('quick staging uses both sealed inventories, retains requested views and re
   assert.equal(fs.readFileSync(file('calls'),'utf8'),'eth_chainId\n')
   const preserved = () => ['cache.enc','requests.enc','data/cache/extras.json','data/cache/secret.json'].map(f=>fs.readFileSync(file(f)))
   const prior = preserved()
+  env.START=String(Math.floor(Date.now()/1000))
   run('current')
   assert.deepEqual(preserved(),prior)
   assert.deepEqual(fs.readdirSync(file('public/data')), files)
@@ -108,6 +120,19 @@ test('quick staging uses both sealed inventories, retains requested views and re
   const {current}=await decryptView(set,JSON.stringify(snapshot))
   assert.deepEqual(current.map(r=>r.chain),['base','eth','op','arc'])
   assert.ok(current.every(r=>r.portfolios.length===2))
+  fs.renameSync(file('public'),file('fast'))
+  run('current',0,{SLOW:'1'})
+  const attempts = fs.readFileSync(file('attempts'),'utf8').trim().split('\n').map(s=>JSON.parse(s))
+  const i = attempts.findIndex(x=>x[1]==='eth_getBalance')
+  assert.ok(i>0 && attempts[i][0]==='https://rpc.mevblocker.io')
+  assert.ok(attempts.slice(i+1).every(x=>x[0]==='https://eth.drpc.org'))
+  assert.equal(attempts[i+1][1],'eth_chainId')
+  assert.ok(attempts.slice(i+2).some(x=>x[1]==='eth_getBlockByNumber' && x[2][0]===attempts[i][2][1]))
+  for (const f of files) {
+    const {snapshot,...legacy}=JSON.parse(fs.readFileSync(file('public/data/'+f)))
+    assert.equal(JSON.stringify(legacy),fs.readFileSync(file('prior/data/'+f),'utf8'))
+    if(f===name+'.json')assert.deepEqual((await decryptView(set,JSON.stringify(snapshot))).current,current)
+  }
   const calls = fs.readFileSync(file('calls'))
   fs.renameSync(file('prior'),file('legacy'))
   fs.renameSync(file('public'),file('prior'))

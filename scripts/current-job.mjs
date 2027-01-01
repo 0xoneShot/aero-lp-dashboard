@@ -1,5 +1,5 @@
 // Quick refresh only. Read the authenticated inventory, never the failed
-// pass's output. All source calls are serial and have no retry or fallback.
+// pass's output. Serial reads share one budget, including recovery.
 import fs from 'node:fs'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createPublicClient, custom } from 'viem'
@@ -28,27 +28,79 @@ export function inventory(store, { BASE_WALLETS: base, WALLETS: all, GROUPS: gro
   return other
 }
 
-function bounded() {
+// Only the state readers already used by lib/rpc.mjs receive wallet queries.
+// Base has no configured state fallback. Never use price/log/trace-only URLs.
+export function bounded() {
   let sent = 0, last = -Infinity
   const deadline = performance.now() + 95000
+  const timeout = Symbol('timeout')
   return chain => {
-    const url = chain.rpc.archive
-    need(new URL(url).protocol === 'https:')
+    let url = chain.rpc.archive, recovered = false
+    const headers = new Map(), fixed = new Map()
+    async function send(method, params = []) {
+      need(new URL(url).protocol === 'https:')
+      while (performance.now() < last + 200) await wait(Math.ceil(last + 200 - performance.now()))
+      last = performance.now()
+      const left = Math.floor(deadline - last)
+      need(++sent <= 400 && left > 0)
+      const id = sent
+      const signal = AbortSignal.timeout(Math.min(recovered ? 10000 : 6000, left))
+      let r
+      try {
+        r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer', signal,
+          body: JSON.stringify({ jsonrpc: '2.0', id, method, params }) })
+      } catch (e) {
+        // Never route around an HTTP response, RPC error or explicit pause.
+        if (signal.aborted && e === signal.reason && e.name === 'TimeoutError') throw timeout
+        throw e
+      }
+      need(r.status === 200 && !r.headers.has('retry-after'))
+      const a = await r.json()
+      need(!signal.aborted && performance.now() < deadline &&
+        a?.id === id && a.jsonrpc === '2.0' && !a.error && a.result != null)
+      if (method === 'eth_chainId') {
+        need(typeof a.result === 'string' && /^0x[0-9a-f]+$/i.test(a.result) && BigInt(a.result) === BigInt(chain.id))
+      }
+      return a.result
+    }
+
+    function remember(tag, block) {
+      const { number, hash, timestamp } = block
+      need([number, hash, timestamp].every(x => typeof x === 'string'))
+      need(/^0x[0-9a-f]+$/i.test(number) && /^0x[0-9a-f]+$/i.test(timestamp) &&
+        /^0x[0-9a-f]{64}$/i.test(hash) && BigInt(hash) > 0n)
+      if (tag !== 'safe' && tag !== 'latest') need(BigInt(number) === BigInt(tag))
+      const height = BigInt(number), proof = hash.toLowerCase() + '/' + BigInt(timestamp)
+      need(!headers.has(height) || headers.get(height) === proof)
+      headers.set(height, proof)
+    }
     return createPublicClient({ ccipRead: false, transport: custom({
       async request({ method, params }) {
         need(['eth_getBlockByNumber', 'eth_chainId', 'eth_getBalance', 'eth_call', 'eth_getCode'].includes(method))
-        const delay = last + 200 - performance.now()
-        if (delay > 0) await wait(Math.ceil(delay))
-        last = performance.now()
-        need(++sent <= 400 && last < deadline)
-        const id = sent
-        const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(6000),
-          body: JSON.stringify({ jsonrpc: '2.0', id, method, params: params ?? [] }) })
-        need(r.status === 200 && !r.headers.has('retry-after'))
-        const a = await r.json()
-        need(a?.id === id && a.jsonrpc === '2.0' && !a.error && a.result != null)
-        return a.result
+        // Identical contract calls at a pinned height are shared by wallets.
+        // Never cache block reads, including the final reorg check.
+        const key = method === 'eth_call' && headers.has(BigInt(params[1])) && JSON.stringify(params)
+        if (key && fixed.has(key)) return fixed.get(key)
+        let result
+        try {
+          result = await send(method, params)
+        } catch (e) {
+          need(e === timeout && !recovered)
+          recovered = true
+          url = chain.rpc.fallbacks?.[0]?.url ?? url
+          if (method !== 'eth_chainId') {
+            await send('eth_chainId')
+            for (const height of headers.keys()) {
+              const tag = '0x' + height.toString(16)
+              remember(tag, await send('eth_getBlockByNumber', [tag, false]))
+            }
+          }
+          result = await send(method, params)
+        }
+        if (method === 'eth_getBlockByNumber') remember(params[0], result)
+        if (key) fixed.set(key, result)
+        return result
       },
     }, { retryCount: 0 }) })
   }
