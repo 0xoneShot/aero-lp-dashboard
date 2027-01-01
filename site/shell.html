@@ -221,25 +221,44 @@
         const bytes = await open(snapshot)
         const update = JSON.parse(new TextDecoder().decode(bytes))
         const history = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(JSON.stringify({ v, iv, ct })))))
-        if (update.history !== history || !Array.isArray(update.current)) throw Error('invalid snapshot')
+        if (update.history !== history || !Array.isArray(update.current) || !update.current.length) throw Error('invalid snapshot')
         view.current = update.current
       }
-      return view
+      return { name, view }
     }
-    // Within one open group a delayed mirror must not rewind the visible
-    // chain height or the verified historical cutoff. Never splice two views.
-    function regresses(view) {
-      const previous = store.current?.data
-      if (!previous?.length) return false
-      const oldTime = Date.parse(store.summary.data[0]?.as_of)
-      const newTime = Date.parse(view.summary?.[0]?.as_of)
-      if (!Number.isFinite(newTime) || newTime < oldTime) return true
-      if (!view.current?.length) return newTime <= oldTime
-      return previous.some(old => {
-        const next = view.current.find(r => r.chain === old.chain)
-        return next && (next.number < old.number ||
-          (next.number === old.number && next.hash !== old.hash))
-      })
+    // The two clocks are independent. Compare the accounting cutoff even
+    // for a full build without a snapshot. Keep a whole authenticated view
+    // or reject it, never attach a snapshot to another report.
+    const seen = new Map()
+    function checkTimes(name, view) {
+      const key = 'aero-time-v1:' + name
+      let prior = seen.get(name)
+      if (!prior) {
+        try { prior = JSON.parse(sessionStorage.getItem(key)) } catch {}
+      }
+      const invalid = () => { throw Error('view time') }
+      const stamp = view.summary?.[0]?.as_of
+      const cutoff = Date.parse(stamp)
+      if (typeof stamp !== 'string' || !/^\d{4}-\d\d-\d\dT/.test(stamp) || !Number.isFinite(cutoff) || cutoff <= 0 ||
+          !view.summary.every(r => r.as_of === stamp) || (prior && cutoff < prior.cutoff)) invalid()
+      const rows = view.current ?? []
+      if (!rows.length && prior?.snapshot && cutoff === prior.cutoff) invalid()
+      const blocks = new Map(prior?.blocks)
+      const chains = new Set()
+      for (const { chain, number, hash, at } of rows) {
+        const old = blocks.get(chain)
+        if (!['base', 'eth', 'op', 'arc'].includes(chain) || chains.has(chain) || !Number.isSafeInteger(number) || number <= 0 ||
+            !/^0x[0-9a-f]{64}$/i.test(hash) || !Number.isSafeInteger(at) || at <= cutoff ||
+            (old && (number < old.number || at < old.at ||
+              (number === old.number && (hash !== old.hash || at !== old.at))))) invalid()
+        chains.add(chain)
+        blocks.set(chain, { number, hash, at })
+      }
+      // Only public block coordinates and cutoff in this tab. Never store a
+      // report, wallet, key or balance. If storage is disabled, guard in memory.
+      const mark = { cutoff, snapshot: !!rows.length, blocks: [...blocks] }
+      seen.set(name, mark)
+      try { sessionStorage.setItem(key, JSON.stringify(mark)) } catch {}
     }
     function show(view, fresh) {
       readFailed = false
@@ -261,11 +280,12 @@
     }
     async function load(list, active) {
       const my = ++seq
-      const view = await openView(list)
+      const result = await openView(list)
       if (my !== seq || !active()) return false
-      if (!view) return false
+      if (!result) return false
+      const { name, view } = result
+      checkTimes(name, view)
       const fresh = norm(list) !== (current && norm(current))
-      if (!fresh && regresses(view)) return false
       current = list
       show(view, fresh)
       return true
@@ -278,10 +298,11 @@
       const turn = ++reloadSeq
       const superseded = () => turn !== reloadSeq || my !== seq || list !== current
       try {
-        const view = await openView(list)
+        const result = await openView(list)
         if (superseded()) return true
-        if (!view) { gone = true; readFailed = true; fire(); return false }
-        if (regresses(view)) throw Error('older snapshot')
+        if (!result) { gone = true; readFailed = true; fire(); return false }
+        const { name, view } = result
+        checkTimes(name, view)
         show(view, false)
         return true
       } catch {
@@ -799,8 +820,8 @@
             } catch { if (active()) msg.textContent = '提交失败，请稍后再试。' } finally { if (active()) track.disabled = false }
           }
         }
-      } catch {
-        if (active()) showGate('数据加载失败，请稍后再试。')
+      } catch (e) {
+        if (active()) showGate(e.message === 'view time' ? '数据时间异常或早于上次记录，已停止显示。请稍后再试。' : '数据加载失败，请稍后再试。')
       }
       if (fromSaved && active()) input.value = list.join('\n')
     }

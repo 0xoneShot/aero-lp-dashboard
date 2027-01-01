@@ -607,6 +607,7 @@ test('snapshot cards show each pool, price direction, freshness and only the sel
       positions: i === 1 ? [positions[j]] : []})),
   }))
   async function publish(current) {
+    current = current.map(r => ({...r, hash:'0x'+r.number.toString(16).padStart(64,'0')}))
     const snapshot = JSON.parse((await encryptView([a,b], {history, current, revision:2})).body)
     fs.writeFileSync(file, JSON.stringify({...JSON.parse(legacy), snapshot}))
   }
@@ -724,9 +725,14 @@ test('snapshot cards show each pool, price direction, freshness and only the sel
   await page.goBack()
   await panel.waitFor()
   assert.equal(await page.evaluate(() => dash.params().scope),'b')
-  rows[1].at -= 3600000
+  // Age an unchanged block by advancing the browser clock. A previous
+  // timestamp for the same block would itself be a rejected rollback.
+  const advanceOther = row => row.chain === 'eth' ? row : {...row, number:row.number+1, at:row.at+3600000}
+  const updateOther = () => rows.forEach((row,i)=>{rows[i]=advanceOther(row)})
+  updateOther()
   await publish(rows)
-  await page.clock.fastForward(181000)
+  await page.clock.fastForward(3600000)
+  await page.waitForFunction(()=>dash.data('current').data[0]?.number===7001)
   await cards.filter({hasText:'已过期'}).waitFor()
   assert.match(await panel.innerText(), /快照已过期/)
   assert.equal(await panel.locator('.snap-chains .lp-neg').count(),1)
@@ -734,6 +740,7 @@ test('snapshot cards show each pool, price direction, freshness and only the sel
   assert.match(await overview.innerText(), /可用链快照/)
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   if (process.env.AERO_CAPTURE === '1') await page.screenshot({path:'scratch/cards-stale.png'})
+  rows[1].number++
   rows[1].at = await page.evaluate(() => Date.now() + 60000)
   await publish(rows)
   await at('#lp-refresh').click()
@@ -751,7 +758,8 @@ test('snapshot cards show each pool, price direction, freshness and only the sel
   }
   await page.clock.fastForward(91000)
   assert.equal(await cards.locator('.snap-state').innerText(),'区间外')
-  rows[1].at -= 3600000
+  await page.clock.fastForward(3600000)
+  updateOther()
   rows[0].portfolios[1].positions = [{...positions[0],spot:null,id:'92'}]
   await publish(rows)
   await at('#lp-refresh').click()
@@ -763,8 +771,9 @@ test('snapshot cards show each pool, price direction, freshness and only the sel
   assert.equal(await cards.last().locator('.snap-state').innerText(),'已过期 · 当时区间外')
   assert.equal(await at('#k-pnl').innerText(), '$0.00')
   await scope('合计')
-  const past = rows.map(r => ({...r,at:r.at-3600000}))
-  const mixed = rows.slice(0,3)
+  await page.clock.fastForward(3600000)
+  const past = rows
+  const mixed = rows.slice(0,3).map(advanceOther)
   for (const [name, sample] of [['expired',past], ['mixed',mixed]]) {
     await publish(sample)
     await at('#lp-refresh').click()
@@ -921,4 +930,132 @@ test('rolling discovery shows a new stake only to its wallet and never claims fu
   await page.clock.fastForward(19*60000)
   await panel.filter({hasText:'仅供回看'}).waitFor()
   assert.match(await cards.innerText(),/已过期/)
+})
+
+test('encrypted full report cannot rewind to an older snapshot or report on refresh or navigation', {timeout:90000}, async t=>{
+  const {encryptView,decryptView}=await import('../../lib/views.mjs')
+  const {createHash}=await import('node:crypto')
+  const dir=replay(t,'late').build(), origin=await serve(t,dir), page=await localPage(t)
+  const group=[a,b], file='/data/'+(await deriveView(group)).name+'.json'
+  const seed=await decryptView(group,fs.readFileSync(path.join(dir,file),'utf8'))
+  const ms=time=>Date.parse('2027-01-02T'+time+':00+08:00')
+  const make=async(time,pnl,at,n=100,edit=()=>{})=>{
+    const view=structuredClone(seed)
+    for(const row of view.summary){
+      row.as_of=new Date(ms(time)).toISOString()
+      row.as_of_cst='2027-01-02 '+time
+      row.pnl_usd=row.scope==='b'?0:pnl
+      row.value_usd=row.invested_usd+row.pnl_usd
+    }
+    const rows=at && ['base','eth','op','arc'].map((chain,i)=>({
+      chain,label:['Base','Ethereum','OP','Arc'][i],at:ms(at)+i*1000,number:n,hash:'0x'+n.toString(16).padStart(64,'0'),
+      portfolios:['a','b'].map(scope=>({scope,positions:[],balances:[n+' USDC'],partial:true}))
+    }))
+    edit(view,rows)
+    const {body}=await encryptView(group,view)
+    if(!rows)return JSON.parse(body)
+    const history=createHash('sha256').update(body).digest('hex')
+    const snap=await encryptView(group,{current:rows,history,revision:2,walk:1})
+    return {...JSON.parse(body),snapshot:JSON.parse(snap.body)}
+  }
+  const full=await make('11:45',119), old=await make('05:48',7,'05:48',100,(_,r)=>r.forEach(c=>c.at+=10000))
+  const staleFull=await make('05:48',7)
+  const missing=await make('11:46',7,null,0,v=>delete v.summary[0].as_of)
+  let body=full,reads=0
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  await page.context().route('**/*',r=>{
+    const url=new URL(r.request().url())
+    if(url.origin!==origin)return r.fulfill({json:[]})
+    if(url.pathname===file){reads++;return r.fulfill({json:body})}
+    if(url.pathname==='/other')return r.fulfill({contentType:'text/html',body:'other'})
+    return r.continue()
+  })
+  await page.clock.install({time:new Date(ms('15:00'))})
+  const at=s=>page.locator(s)
+  const submit=async list=>{
+    await at('#gate-input').fill(list.join('\n'))
+    await at('#gate-go').click()
+  }
+  const check=async(time,pnl,height)=>{
+    await at('#k-pnl').filter({hasText:'+$'+pnl}).waitFor()
+    assert.deepEqual(await page.evaluate(()=>[dash.data('summary').data.map(s=>[Date.parse(s.as_of),s.pnl_usd]),
+      dash.data('current').data.map(s=>s.number)]),[seed.summary.map(s=>[ms(time),s.scope==='b'?0:pnl]),height?Array(4).fill(height):[]])
+    assert.equal(await at('#lp-current').isVisible(),!!height)
+  }
+  await page.goto(origin)
+  await submit(group)
+  await check('11:45',119)
+  body=old
+  await at('#lp-refresh').click()
+  await at('#lp-refresh:enabled').waitFor()
+  assert.equal(await at('#k-pnl').innerText(),'+$119')
+  assert.ok(await page.evaluate(()=>dash.readFailed()))
+  await check('11:45',119)
+  if(process.env.AERO_CAPTURE==='1'){
+    fs.mkdirSync('scratch/guard',{recursive:true})
+    await at('#k-pnl').scrollIntoViewIfNeeded()
+    await page.screenshot({path:'scratch/guard/rejected-390.png'})
+    await page.evaluate(()=>scrollTo(0,0))
+  }
+  for(body of [staleFull,missing,await make('11:46',7,null,0,v=>v.summary.at(-1).as_of=v.summary[0].as_of.replace('46','41')),
+    await make('11:45',119,'11:44'),await make('11:45',119,'14:58',101,(_,r)=>delete r[1].at),
+    await make('11:46',119,'14:58',101,(_,r)=>r.splice(0)),await make('11:46',119,'14:58',101,(_,r)=>r.push(r[0]))]){
+    assert.equal(await page.evaluate(()=>dash.refresh()),false)
+    await check('11:45',119)
+  }
+  body=await make('11:45',119,'14:58',102)
+  await page.clock.fastForward(181000)
+  await at('#lp-current').waitFor()
+  await check('11:45',119,102)
+  assert.match(await at('#lp-asof').innerText(),/历史收益核算截至.*11:45/)
+  assert.match(await at('#lp-current').innerText(),/14:58:00/)
+  const capture=async width=>{
+    await page.setViewportSize({width,height:width===390?844:900})
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    if(process.env.AERO_CAPTURE==='1'){
+      fs.mkdirSync('scratch/guard',{recursive:true})
+      await page.screenshot({path:'scratch/guard/verified-'+width+'.png'})
+    }
+  }
+  await capture(390)
+  await capture(1280)
+  for(body of [old,staleFull,full,await make('11:45',119,'14:57',103),await make('11:45',119,'14:59',101),
+    await make('11:45',119,'14:58',102,(_,r)=>r[0].hash='0x'+'f'.repeat(64))]){
+    assert.equal(await page.evaluate(()=>dash.refresh()),false)
+    await check('11:45',119,102)
+  }
+  body=await make('11:45',119,'14:59',103)
+  assert.equal(await page.evaluate(()=>dash.refresh()),true)
+  await check('11:45',119,103)
+  body=await make('15:00',121)
+  assert.equal(await page.evaluate(()=>dash.refresh()),true)
+  await check('15:00',121)
+  body=old
+  const before=reads
+  await page.reload()
+  await at('#gate-msg').filter({hasText:'时间'}).waitFor()
+  assert.equal(reads,before+1)
+  assert.ok(await at('#dash-root').isHidden())
+  assert.ok(await at('#gate-track').isHidden())
+  assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('aero-addresses'))),group)
+  body=await make('15:01',122)
+  await submit(group)
+  await check('15:01',122)
+  assert.ok(await page.evaluate(()=>Object.keys(sessionStorage).filter(k=>k.startsWith('aero-time-v1:'))
+    .every(k=>!/(pnl_usd|balances|0x[a-b]{40}|USDC|Alpha|Beta)/.test(k+sessionStorage[k]))))
+  await page.goto(origin+'/other')
+  body=staleFull
+  await page.goBack()
+  await at('#gate-msg').filter({hasText:'时间'}).waitFor()
+  assert.ok(await at('#dash-root').isHidden())
+  await submit([a])
+  await at('#k-pnl').filter({hasText:'+$7.00'}).waitFor()
+  await at('#site-switch').click()
+  await submit([b,a])
+  await at('#gate-msg').filter({hasText:'时间'}).waitFor()
+  await at('#gate-cancel').click()
+  await at('#k-pnl').filter({hasText:'+$7.00'}).waitFor()
+  assert.deepEqual(await page.evaluate(()=>dash.current()),[a])
+  assert.deepEqual(errors,[])
 })
