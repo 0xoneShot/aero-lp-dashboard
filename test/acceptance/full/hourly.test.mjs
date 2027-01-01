@@ -583,14 +583,9 @@ test('cancelled before admission: resume the bound prefix after a UI push, never
       head_sha:(i?'a':'b').repeat(40),display_title:id-i===104?quick:full,
       status:i?'completed':'in_progress',conclusion:i?(id-i===102?'cancelled':'failure'):null,
     }))
-    const step=(number,name,conclusion='skipped')=>({number,name,status:'completed',conclusion})
-    const job={run_id:103,run_attempt:1,head_sha:'a'.repeat(40),name:'refresh',status:'completed',conclusion:'failure',
-      steps:[step(9,'Run node scripts/cache-crypt.mjs open','failure'),
-        step(12,'Run node scripts/cache-crypt.mjs seal-requests'),step(13,'Run actions/cache/save@v4'),
-        step(14,'Run npm run update > "$RUNNER_TEMP/update.log" 2>&1'),
-        step(19,'Run node scripts/cache-crypt.mjs seal'),step(20,'Run actions/cache/save@v4')]}
-    if(mode==='wrote')job.steps.at(-1).conclusion='success'
-    if(mode==='started')job.steps[0].conclusion='success'
+    const job=failedOpen(103,'a'.repeat(40))
+    if(mode==='wrote')job.steps.find(s=>s.number===20).conclusion='success'
+    if(mode==='started')job.steps.find(s=>s.number===9).conclusion='success'
     if(mode==='missing')job.steps.pop()
     if(mode==='swapped')job.run_id=102
     if(mode==='attempt')runs.find(r=>r.id===102).run_attempt=2
@@ -655,4 +650,82 @@ if(script==='cache-crypt.mjs')globalThis.fetch=async(url,opts)=>{
   assert.equal(Object.keys(next.tree('out')).length,7)
   assert.deepEqual(next.tree('out'),ref.tree('out'))
   t.diagnostic(pages.length+' consecutive pages across 34 streams, seven identical reports')
+})
+
+// Full public runner shape, including the gap before the post-job steps.
+function failedOpen(run_id,head_sha) {
+  const layout=JSON.parse(fs.readFileSync(new URL('./open-steps.json',import.meta.url)))
+  return {run_id,run_attempt:1,head_sha,name:'refresh',status:'completed',conclusion:'failure',
+    steps:layout.map(([number,name,conclusion])=>({number,name,status:'completed',conclusion}))}
+}
+
+test('both open modes require complete job pages and the exact non-writer layout',async t=>{
+  const {newJobKeys}=await import('../../../lib/views.mjs')
+  const {emptyStore}=await import('../../../lib/requests.mjs')
+  const seed=runner(t,source(t,normal).initial,101)
+  fs.writeFileSync(seed.f('data/cache/extras.json'),JSON.stringify({...emptyStore(),gen:3}))
+  fs.writeFileSync(seed.f('data/cache/secret.json'),JSON.stringify(await newJobKeys()))
+  seed.run('node scripts/cache-crypt.mjs seal-requests')
+  const requests=seed.read('requests.enc'),cache=seed.seal(false)
+  const sha='a'.repeat(40),results=[]
+  const cases=['valid','cancel-link','extra-save','other-link','range','partial','count','more','rename','replace','unknown','duplicate','reorder','incomplete','runs-link']
+  for(const quick of [false,true])for(const mode of cases){
+    const w=workspace(t,normal)
+    fs.writeFileSync(w.f('cache.enc'),cache)
+    fs.writeFileSync(w.f('requests.enc'),requests)
+    const runs=[104,103,102,101].map((id,i)=>({
+      id,run_number:id,run_attempt:1,workflow_id:5,head_branch:'main',head_sha:sha,
+      display_title:quick&&!i?'Quick refresh':'Refresh and publish',
+      status:i?'completed':'in_progress',conclusion:i?(id===102?'cancelled':'failure'):null,
+    }))
+    const job=failedOpen(103,sha),steps=job.steps
+    if(mode==='extra-save')steps.push({...steps[19],number:76,conclusion:'success'})
+    if(mode==='unknown')steps.push({...steps[0],number:76,name:'additional operation'})
+    if(mode==='rename')steps[4].name='write checkpoint'
+    if(mode==='replace')steps[4].name=steps[19].name
+    if(mode==='duplicate')steps[10]=steps[9]
+    if(mode==='reorder')[steps[5],steps[6]]=[steps[6],steps[5]]
+    if(mode==='incomplete')steps.pop()
+    fs.appendFileSync(w.f(dir+'transport.mjs'),`
+if(script==='cache-crypt.mjs'){
+  const mode='${mode}',base='https://api.github.com/repos/example/synthetic/actions/'
+  const link={headers:{LiNk:'<https://example.invalid/page2>; rel="next"'}}
+  let signal
+  globalThis.fetch=async(url,opts)=>{
+    if(!url.startsWith(base)||opts.redirect!=='error'||!opts.signal||(signal&&signal!==opts.signal))process.exit(94)
+    signal=opts.signal
+    fs.appendFileSync('reads','1')
+    if(url===base+'workflows/refresh.yml/runs?branch=main&per_page=100')
+      return Response.json({workflow_runs:${JSON.stringify(runs)},total_count:4},mode==='runs-link'?link:{})
+    if(url===base+'runs/102/jobs?filter=all&per_page=100'){
+      const options=mode==='cancel-link'?link:mode==='partial'?{status:206}:
+        mode==='range'?{headers:{'Content-Range':'items 0-0/2'}}:{}
+      return Response.json({total_count:0,jobs:[]},options)
+    }
+    if(url===base+'runs/103/jobs?filter=all&per_page=100')
+      return Response.json({total_count:mode==='count'?2:1,jobs:[${JSON.stringify(job)}],incomplete_results:mode==='more'},
+        mode==='other-link'?link:{})
+    process.exit(95)
+  }
+}
+`)
+    const env={AERO_HOURLY_HISTORY:'1',GITHUB_RUN_ID:'104',GITHUB_RUN_ATTEMPT:'1',GITHUB_RUN_NUMBER:'104',
+      GITHUB_REPOSITORY:'example/synthetic',GH_TOKEN:'synthetic',FULL:String(!quick),GITHUB_OUTPUT:w.f('result'),
+      AERO_MATCHED_SCAN:'scan-cache-101-1',AERO_MATCHED_REQUESTS:'requests-101-1'}
+    const blocked=mode!=='valid'
+    const r=w.run('node scripts/cache-crypt.mjs open',env,blocked)
+    assert.deepEqual(w.read('cache.enc'),cache)
+    assert.deepEqual(w.read('requests.enc'),requests)
+    assert.ok(w.read('reads').length<=3&&!fs.existsSync(w.f('charged')))
+    if(blocked){
+      assert.match(r.stderr,/Cannot verify the previous hourly checkpoint/)
+      assert.deepEqual(w.tree('data/cache'),{})
+      assert.ok(!fs.existsSync(w.f('result')))
+    }else{
+      assert.equal(w.read('reads').length,3)
+      if(quick)assert.equal(w.read('result').toString(),'current_only=1\n')
+    }
+    results.push([quick?'quick':'full',mode,blocked?'reject':'admit'])
+  }
+  t.diagnostic(JSON.stringify(results))
 })
