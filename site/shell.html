@@ -148,6 +148,7 @@
     let store = Object.fromEntries(IDS.map((id) => [id, { status: 'loading', data: [] }]))
     let requests = [] // what became of the requests sent from the open view's wallets
     let added = [] // the open view's wallets that were added on the page, by key
+    let readFailed = false, reloadSeq = 0
     let gone = false // the open view's data file was not there at the last reload
     const subs = []
     let params = { scope: 'total' }
@@ -225,7 +226,23 @@
       }
       return view
     }
+    // Within one open group a delayed mirror must not rewind the visible
+    // chain height or the verified historical cutoff. Never splice two views.
+    function regresses(view) {
+      const previous = store.current?.data
+      if (!previous?.length) return false
+      const oldTime = Date.parse(store.summary.data[0]?.as_of)
+      const newTime = Date.parse(view.summary?.[0]?.as_of)
+      if (!Number.isFinite(newTime) || newTime < oldTime) return true
+      if (!view.current?.length) return newTime <= oldTime
+      return previous.some(old => {
+        const next = view.current.find(r => r.chain === old.chain)
+        return next && (next.number < old.number ||
+          (next.number === old.number && next.hash !== old.hash))
+      })
+    }
     function show(view, fresh) {
+      readFailed = false
       store = Object.fromEntries(IDS.map((id) => [id, { status: 'ok', data: view[id] ?? [] }]))
       if (Array.isArray(view.current)) store.current = { status: 'ok', data: view.current }
       requests = Array.isArray(view.requests) ? view.requests : []
@@ -248,6 +265,7 @@
       if (my !== seq || !active()) return false
       if (!view) return false
       const fresh = norm(list) !== (current && norm(current))
+      if (!fresh && regresses(view)) return false
       current = list
       show(view, fresh)
       return true
@@ -257,15 +275,21 @@
     async function reload() {
       const list = current, my = seq
       if (!list || addressEditing) return false
+      const turn = ++reloadSeq
+      const superseded = () => turn !== reloadSeq || my !== seq || list !== current
       try {
         const view = await openView(list)
-        if (my !== seq || list !== current) return true // the addresses changed meanwhile
-        // The job did not publish this view this hour (an address of it not caught up, or no longer
-        // tracked): what is on screen stays, and the page says so.
-        if (!view) { if (!gone) { gone = true; fire() } return false }
+        if (superseded()) return true
+        if (!view) { gone = true; readFailed = true; fire(); return false }
+        if (regresses(view)) throw Error('older snapshot')
         show(view, false)
         return true
-      } catch { return false }
+      } catch {
+        if (superseded()) return true
+        readFailed = true
+        fire()
+        return false
+      }
     }
     setInterval(() => { if (!document.hidden) reload() }, 3 * 60 * 1000)
     document.addEventListener('visibilitychange', () => { if (!document.hidden) reload() })
@@ -291,6 +315,7 @@
       requests: () => requests,
       added: () => added,
       gone: () => gone,
+      readFailed: () => readFailed,
     }
   })()
 </script>

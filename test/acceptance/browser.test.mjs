@@ -792,3 +792,86 @@ test('snapshot cards show each pool, price direction, freshness and only the sel
   }
   assert.deepEqual(errors,[])
 })
+
+test('coverage reasons and delayed or unavailable automatic refresh on an encrypted group', {timeout:60000}, async t=>{
+  const {encryptView} = await import('../../lib/views.mjs')
+  const {createHash} = await import('node:crypto')
+  const dir = replay(t,'late').build(), origin = await serve(t,dir), page = await localPage(t)
+  const file = 'data/'+(await deriveView([a,b])).name+'.json'
+  const legacy = fs.readFileSync(path.join(dir,file),'utf8')
+  const history = createHash('sha256').update(legacy).digest('hex')
+  const now = Date.parse('2027-01-02T09:30:00Z')
+  async function make(n) {
+    const current = ['base','eth','op','arc'].map((chain,i)=>({
+      chain,label:['Base','Ethereum','OP','Arc'][i],at:now-(5-n)*60000,number:n,hash:'0x'+String(n).repeat(64),
+      portfolios:['a','b'].map(scope=>({scope,balances:[n+' USDC'],positions:[],partial:i<3&&scope==='a',
+        ...(scope==='a' && i===0?{coverage:{limited:[{manager:'CL',checked:2,total:'85'}],unsupported:[]}}:{}),
+        ...(scope==='a' && i===1?{coverage:{limited:[],unsupported:[{manager:'V3',id:'88',staked:true,tokens:['USDC',null]}]}}:{})
+      }))
+    }))
+    const snapshot = JSON.parse((await encryptView([a,b],{history,current,revision:2})).body)
+    return {...JSON.parse(legacy),snapshot}
+  }
+  const [old,next]=await Promise.all([make(1),make(2)])
+  const prior = JSON.parse(legacy)
+  let mode='old',release,started
+  const pending = new Promise(r=>{started=r}), wait = new Promise(r=>{release=r})
+  await page.context().route('**/*',async r=>{
+    const url = r.request().url()
+    if(new URL(url).origin!==origin)return r.abort()
+    if(url!==origin+'/'+file)return r.continue()
+    if(mode==='delay'){started();await wait;return r.fulfill({json:old})}
+    if(mode==='error')return r.fulfill({status:503})
+    if(mode==='history')return r.fulfill({json:prior})
+    return r.fulfill({json:mode==='next'?next:old})
+  })
+  await page.clock.install({time:new Date(now)})
+  await page.goto(origin)
+  await page.locator('#gate-input').fill([a,b].join('\n'))
+  await page.locator('#gate-go').click()
+  const panel=page.locator('#lp-current')
+  await panel.waitFor()
+  mode='delay'
+  const delayed=page.evaluate(()=>window.dash.refresh())
+  await pending
+  mode='next'
+  assert.equal(await page.evaluate(()=>window.dash.refresh()),true)
+  release()
+  await delayed
+  const height=()=>page.evaluate(()=>window.dash.data('current').data[0].number)
+  assert.equal(await height(),2)
+  for(const fallback of ['old','history']){
+    mode=fallback
+    assert.equal(await page.evaluate(()=>window.dash.refresh()),false)
+    assert.equal(await height(),2)
+  }
+  mode='next'
+  assert.equal(await page.evaluate(()=>window.dash.refresh()),true)
+  for(const width of [390,1280]){
+    await page.setViewportSize({width,height:844})
+    for(const el of await panel.locator('.snap-chains details').all())await el.evaluate(e=>{e.open=true})
+    const chains=await panel.locator('.snap-chains details').allInnerTexts()
+    assert.match(chains[0],/已查 2 个已知池.*共 85 个池/)
+    assert.match(chains[1],/V3 #88.*质押.*USDC.*未配置.*未知/)
+    assert.match(chains[2],/旧快照未记录/)
+    assert.doesNotMatch(chains[3],/部分覆盖|未知/)
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    if(process.env.AERO_CAPTURE==='1') {
+      fs.mkdirSync('scratch',{recursive:true})
+      await panel.screenshot({path:'scratch/coverage-'+width+'.png'})
+    }
+  }
+  await page.locator('.lp-scope button').filter({hasText:'Beta'}).click()
+  assert.doesNotMatch(await panel.textContent(),/未配置|已知池|#88|部分覆盖/)
+  mode='error'
+  await page.clock.fastForward(181000)
+  await panel.filter({hasText:'本次读取失败'}).waitFor({timeout:4000})
+  assert.equal(await height(),2)
+  await page.clock.fastForward(19*60000)
+  assert.match(await panel.innerText(),/仅供回看/)
+  assert.match(await panel.innerText(),/已过期/)
+  mode='next'
+  assert.equal(await page.evaluate(()=>window.dash.refresh()),true)
+  assert.doesNotMatch(await panel.innerText(),/本次读取失败/)
+  assert.match(await panel.innerText(),/已过期/)
+})

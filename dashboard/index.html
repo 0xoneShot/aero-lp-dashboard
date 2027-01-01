@@ -2130,7 +2130,7 @@
     const before = asOf();
     try {
       const [ok] = await Promise.all([dash.refresh?.(), readLive()]);
-      dataFailed = ok === false;
+      dataFailed = dash.readFailed?.() ?? (ok === false);
       // Asked for and nothing newer came: say for a while how often the data is updated, rather than nothing.
       noNews = ok === true && before && asOf() === before ? { asOf: before, until: Date.now() + 30e3 } : null;
     } finally { refreshBtn.disabled = false; refreshBtn.textContent = '刷新'; drawHead(current()); }
@@ -2406,7 +2406,7 @@
     snapEl(balances, 'h2', '', '链上余额');
     snapEl(balances, 'span', 'snap-note', '展开查看各账户');
     const chains = snapEl(panel, 'div', 'snap-chains');
-    let partial = false;
+    let partial = false, unsupported = 0;
     for (const row of rows) {
       const warning = timeWarning(row.at);
       const selected = row.portfolios.filter(p => expected.includes(p.scope));
@@ -2426,12 +2426,21 @@
       const at = validTime(row.at) ? stamp(row.at) : '时间未知';
       snapEl(summary, 'span', warning ? 'snap-note lp-neg' : 'snap-note', warning ? warning + ' · ' + at : at);
       snapEl(item, 'p', 'lp-muted', '区块 ' + row.number);
-      if (!selected.length) snapEl(item, 'p', '', '此账户数据暂不可用');
+      if (incomplete) snapEl(item, 'p', 'lp-neg', '缺少账户快照：' + expected.filter(k => !selected.some(p => p.scope === k)).map(labelOf).join('、'));
       for (const p of selected) {
         const label = labelOf(p.scope);
         const line = snapEl(item, 'p');
         snapEl(line, 'strong', '', label + (p.partial ? '（部分）' : ''));
         snapEl(line, 'span', '', ' · ' + (p.balances.join(' · ') || '暂无可列余额'));
+        if (p.partial) {
+          const { limited = [], unsupported: unknown = [] } = p.coverage ?? {};
+          if (!limited.length && !unknown.length) snapEl(item, 'p', 'snap-part', '旧快照未记录具体原因，不能确认全部仓位。');
+          for (const f of limited) snapEl(item, 'p', 'snap-part', f.manager + ' 质押已查 ' + f.checked + ' 个已知池，共 ' + f.total + ' 个池。');
+          unsupported += unknown.length;
+          for (const lp of unknown) snapEl(item, 'p', 'snap-part',
+            lp.manager + ' #' + lp.id + (lp.staked ? ' 质押' : ' 直持') + ' · ' +
+            lp.tokens.map(t => t ?? '未配置代币').join(' / ') + ' · 数量、池价及区间未知');
+        }
         for (const lp of p.positions) drawPosition(grid, row, label, lp, warning, at);
       }
     }
@@ -2448,11 +2457,13 @@
       allOld ? '所有链的快照都已超过 15 分钟' : old.length && old.join('、') + ' 快照已过期',
       abnormal.length && abnormal.join('、') + ' 时间异常',
       missing.length && missing.join('、') + ' 缺少快照',
+      (old.length || abnormal.length) && '异常或过期数据仅供回看',
+      unsupported && '有 ' + unsupported + ' 个 LP 含未配置代币，展开链上余额查看',
       dataFailed && '本次读取失败，保留上次快照',
     ].filter(Boolean);
     if (warnings.length) snapEl(overview, 'p', 'snap-note lp-neg', warnings.join(' · '));
-    if (!grid.childElementCount) snapEl(grid, 'p', 'lp-muted', '快照中暂无可列的活跃仓位');
-    snapEl(panel, 'p', 'snap-note', (partial ? '部分链可能遗漏质押仓位或未配置的币种。' : '') + '未列出不代表为零，不含待领款或在途资金。');
+    if (!grid.childElementCount && !unsupported) snapEl(grid, 'p', 'lp-muted', '快照中暂无可列的活跃仓位');
+    snapEl(panel, 'p', 'snap-note', (partial ? '展开标有「部分覆盖」的链查看原因。' : '') + '仅查已配置的币种和仓位管理器。未列出不代表为零，不含待领款或在途资金。');
     const history = snapEl(panel, 'div', 'snap-history snap-row');
     snapEl(history, 'h2', '', '历史报表');
     snapEl(history, 'span', 'snap-note', '上方快照不计入现值与收益');
@@ -2866,7 +2877,7 @@
 
   let liveStarted = false;
   dash.onData(() => {
-    dataFailed = false; // new data arrived
+    dataFailed = dash.readFailed?.() ?? false;
     draw();
     if (!liveStarted && dash.data('summary').status === 'ok') { liveStarted = true; readLive(); }
   });
