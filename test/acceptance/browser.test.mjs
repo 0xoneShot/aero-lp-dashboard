@@ -523,8 +523,9 @@ test('independent snapshot after HISTORY failure, historical encrypted views unc
   await panel.waitFor()
   for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 900 })
-    const text = await panel.innerText()
-    for (const s of ['98765 USDC', '#1 直持', '#2 质押', '池价 1 USDC/AAA', '区间内', '区块 777', '15:00:58', '12:00:01', '不计入现值与收益']) assert.ok(text.includes(s), s + text)
+    const text = await panel.textContent()
+    assert.match(await page.locator('#lp-asof').innerText(), /12:00:01/)
+    for (const s of ['98765 USDC', 'V3 #1', 'V3 #2', '直持', '质押', '池价 1 USDC/AAA', '区间内', '区块 777', '15:00:58', '不计入现值与收益']) assert.ok(text.includes(s), s + text)
     assert.doesNotMatch(text, /快照已过期/)
     assert.ok(await panel.evaluate(e => e.scrollWidth <= e.clientWidth + 1))
     assert.equal(await page.locator('#k-pnl').innerText(), '+$4.99')
@@ -532,18 +533,18 @@ test('independent snapshot after HISTORY failure, historical encrypted views unc
     assert.match(await page.locator('#lp-asof.lp-neg').innerText(), /没更新/)
   }
   await page.locator('.lp-scope button').filter({ hasText: 'Alpha' }).click()
-  assert.match(await panel.innerText(), /98765 USDC/)
-  assert.doesNotMatch(await panel.innerText(), /321 USDC/)
+  assert.match(await panel.textContent(), /98765 USDC/)
+  assert.doesNotMatch(await panel.textContent(), /321 USDC/)
   await page.locator('.lp-scope button').filter({ hasText: 'Beta' }).click()
-  assert.doesNotMatch(await panel.innerText(), /98765|质押/)
-  assert.match(await panel.innerText(), /321 USDC/)
-  for (const [list, yes, no] of [[[a], /#2 质押/, /321 USDC/], [[b], /321 USDC/, /98765/], [[a,b], /#2 质押/, /快照已过期/]]) {
+  assert.doesNotMatch(await panel.textContent(), /98765|质押/)
+  assert.match(await panel.textContent(), /321 USDC/)
+  for (const [list, yes, no] of [[[a], /V3 #2/, /321 USDC/], [[b], /321 USDC/, /98765/], [[a,b], /V3 #2/, /快照已过期/]]) {
     await page.locator('#site-switch').click()
     await page.locator('#gate-input').fill(list.join('\n'))
     await page.locator('#gate-go').click()
     await panel.waitFor()
-    assert.match(await panel.innerText(), yes)
-    assert.doesNotMatch(await panel.innerText(), no)
+    assert.match(await panel.textContent(), yes)
+    assert.doesNotMatch(await panel.textContent(), no)
   }
   await page.locator('.lp-scope button').filter({ hasText: 'Beta' }).click()
   await page.clock.fastForward(3600000)
@@ -570,7 +571,7 @@ test('independent snapshot after HISTORY failure, historical encrypted views unc
   broken.iv = broken.iv.slice(0, -1)
   broken.snapshot.ct += ' '
   assert.equal(await page.evaluate(() => window.dash.refresh()), false)
-  assert.match(await panel.innerText(), /321 USDC/)
+  assert.match(await panel.textContent(), /321 USDC/)
   assert.equal(await page.locator('#k-pnl').innerText(), '$0.00')
   const before = fs.readdirSync(path.dirname(site))
   for (const fault of ['stakedValues', 'balanceOf', 'silent']) {
@@ -578,4 +579,105 @@ test('independent snapshot after HISTORY failure, historical encrypted views unc
   }
   assert.deepEqual(fs.readdirSync(path.dirname(site)), before)
   assert.deepEqual(state(), original)
+})
+
+test('snapshot cards show each pool, price direction, freshness and only the selected accounts', { timeout: 60000 }, async t => {
+  const { encryptView } = await import('../../lib/views.mjs')
+  const { createHash } = await import('node:crypto')
+  const dir = replay(t, 'late').build()
+  const origin = await serve(t, dir), page = await localPage(t)
+  const file = path.join(dir, 'data', (await deriveView([a,b])).name + '.json')
+  const legacy = fs.readFileSync(file, 'utf8')
+  const history = createHash('sha256').update(legacy).digest('hex')
+  const now = Date.parse('2027-01-02T09:30:00Z')
+  const positions = [
+    { manager: 'V3', id: '46', staked: true, inRange: true, units: 'WETH/USDC', low: 1/3200, spot: 1/3000, high: 1/2700,
+      amounts: '1234.567891 USDC / 0.412345678901234567 WETH' },
+    { manager: 'V3', id: '83', staked: false, inRange: false, units: 'USDC/cbBTC', low: 74000, spot: 71234.5, high: 79000,
+      amounts: '0.02143689 cbBTC / 0 USDC' },
+  ]
+  const rows = ['Base','Ethereum','OP','Arc'].map((label,i) => ({
+    chain: ['base','eth','op','arc'][i], label, at: now - (125 - 25*i)*1000, number: 7000+i,
+    portfolios: ['a','b'].map((scope,j) => ({scope, partial: i < 2 && j === 0,
+      balances: j ? ['12.345678 USDC'] : i === 3 ? [] : ['0.000000000000012345 ETH', '156.789012 USDC'],
+      positions: i === 1 ? [positions[j]] : []})),
+  }))
+  async function publish(current) {
+    const snapshot = JSON.parse((await encryptView([a,b], {history, current, revision:2})).body)
+    fs.writeFileSync(file, JSON.stringify({...JSON.parse(legacy), snapshot}))
+  }
+  await publish(rows)
+  await page.context().route('**/*', r => new URL(r.request().url()).origin === origin ? r.continue() : r.abort())
+  await page.clock.install({ time: new Date(now) })
+  await page.goto(origin)
+  const at = selector => page.locator(selector), panel = at('#lp-current')
+  await at('#gate-input').fill([a,b].join('\n'))
+  await at('#gate-go').click()
+  await panel.waitFor()
+  const cards = panel.locator('.snap-position')
+  assert.equal(await cards.count(), 2)
+  assert.deepEqual(await cards.locator('h3').allTextContents(), ['WETH / USDC','cbBTC / USDC'])
+  assert.deepEqual(await cards.locator('.snap-state').allTextContents(), ['区间内','区间外'])
+  assert.match(await cards.first().innerText(), /3,000 USDC \/ WETH/)
+  assert.match(await cards.first().innerText(), /下限 2,700/)
+  assert.match(await cards.first().innerText(), /上限 3,200/)
+  assert.equal(await cards.first().locator('i').evaluate(el => el.style.left), '60%')
+  assert.match(await cards.last().innerText(), /71,234.5 USDC \/ cbBTC/)
+  assert.match(await panel.innerText(), /部分覆盖/)
+  assert.doesNotMatch(await panel.innerText(), /区块|412345678901|\$|快照已过期/)
+  assert.match(await at('#lp-asof').innerText(), /12:00:01/)
+  assert.equal(await at('#k-pnl').innerText(), '+$7.00')
+  for (const width of [390,1280]) for (const colorScheme of ['light','dark']) {
+    await page.setViewportSize({width,height:width === 390 ? 844 : 900})
+    await page.emulateMedia({colorScheme})
+    await page.waitForTimeout(250)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    assert.ok(await panel.locator('summary').evaluateAll(els => els.every(el => el.offsetHeight >= 44)))
+    assert.equal(await panel.locator('.snap-heading .snap-part').count(), 1)
+    assert.ok(await cards.last().evaluate(e => e.getBoundingClientRect().bottom < innerHeight))
+    if (width === 390) assert.ok(await at('#site-switch, .lp-scope button, #lp-refresh').evaluateAll(els => els.every(el => el.offsetHeight >= 44)))
+    if (process.env.AERO_CAPTURE === '1') {
+      fs.mkdirSync('scratch', { recursive:true })
+      await page.screenshot({path: 'scratch/cards-' + width + '-' + colorScheme + '.png'})
+    }
+  }
+  await page.setViewportSize({width:390,height:844})
+  await cards.first().locator('summary').click()
+  await panel.locator('.snap-chains summary').first().click()
+  await page.clock.fastForward(31000)
+  assert.match(await panel.innerText(), /0.412345678901234567 WETH/)
+  assert.match(await panel.innerText(), /0.000000000000012345 ETH/)
+  assert.match(await panel.innerText(), /区块 7001/)
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  if (process.env.AERO_CAPTURE === '1') await page.screenshot({path:'scratch/cards-details.png'})
+  await at('.lp-scope button').filter({hasText:'Beta'}).click()
+  assert.equal(await cards.count(),1)
+  assert.doesNotMatch(await panel.textContent(), /Alpha|WETH|部分覆盖/)
+  await at('#site-switch').click()
+  await at('#gate-input').fill(a)
+  await at('#gate-input').press('Escape')
+  await panel.waitFor()
+  await page.waitForFunction(() => !history.state?.aeroAddressEdit)
+  await at('#site-switch').click()
+  await page.goBack()
+  await panel.waitFor()
+  assert.equal(await page.evaluate(() => dash.params().scope),'b')
+  rows[1].at -= 3600000
+  await publish(rows)
+  await page.clock.fastForward(181000)
+  await cards.filter({hasText:'已过期'}).waitFor()
+  assert.match(await panel.innerText(), /快照已过期/)
+  assert.equal(await panel.locator('.snap-chains .lp-neg').count(),1)
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  if (process.env.AERO_CAPTURE === '1') await page.screenshot({path:'scratch/cards-stale.png'})
+  rows[0].portfolios[1].positions = [{...positions[0],spot:null,id:'92'}]
+  await publish(rows)
+  await at('#lp-refresh').click()
+  await at('#lp-refresh:enabled').waitFor()
+  assert.equal(await cards.count(),2)
+  assert.match(await cards.first().innerText(), /Base.*直持|Base.*质押/)
+  assert.match(await cards.first().innerText(), /池价暂不可用/)
+  assert.doesNotMatch(await panel.innerText(), /Infinity|NaN|\$/)
+  assert.equal(await cards.last().locator('.snap-state').innerText(),'已过期 · 当时区间外')
+  assert.equal(await at('#k-pnl').innerText(), '$0.00')
 })
